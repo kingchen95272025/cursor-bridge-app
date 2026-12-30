@@ -1,0 +1,232 @@
+// Package app is the Mygo application: the native shell (machine list, add /
+// edit, settings) plus per-machine WebView windows that load the bridge
+// execution service's own remote-control page with ?shell=1.
+package app
+
+import (
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
+)
+
+// machineProfile is the profiles.Machine type used by the app's webview glue.
+type machineProfile = profiles.Machine
+
+// App is the whole native shell state.
+type App struct {
+	mu sync.Mutex
+
+	repo      *profiles.Repo
+	runtimes  map[string]*runtimeMachine
+	refreshMu sync.Mutex
+
+	startupErr string // shown as a banner when loading the machine list failed
+
+	// Root window and UI state (main thread; also written from Update).
+	home        *mygo.Window
+	machineView *machinePage // embedded machine WebView page, nil on the list
+	tab         int
+	refreshing  bool
+	lastRefresh time.Time
+	flashText   string
+	flashUntil  time.Time
+
+	// Modals on the root window.
+	confirmDelete bool
+	deleteID      string
+	deleteLabel   string
+	confirmClear  bool
+
+	refresh ui.RefreshState
+
+	suspended atomic.Bool
+	stopCh    chan struct{}
+	started   atomic.Bool
+}
+
+// New creates the app state (call Start from mygo.App.WhenReady).
+func New() *App {
+	return &App{
+		runtimes: map[string]*runtimeMachine{},
+		stopCh:   make(chan struct{}),
+	}
+}
+
+// Start loads the machine profiles, creates the root window and starts the
+// status monitor. It is called from mygo.App.WhenReady.
+func (a *App) Start() error {
+	a.started.Store(true)
+	dir := userDataDir()
+	store := &profiles.FileStore{Path: filepath.Join(dir, "machines.json")}
+	repo, err := profiles.NewRepo(store, mygoSecrets{})
+	if err != nil {
+		// Keep the app usable: show the load error and fall back to an
+		// in-memory repo so nothing overwrites the broken file.
+		a.startupErr = err.Error()
+		repo, _ = profiles.NewRepo(profiles.NewMemoryStore(), profiles.NewMemorySecrets())
+	}
+	a.mu.Lock()
+	a.repo = repo
+	a.runtimes = map[string]*runtimeMachine{}
+	for _, m := range repo.List() {
+		a.ensureRuntimeLocked(m)
+	}
+	a.mu.Unlock()
+
+	a.home = mygo.NewWindow(mygo.WindowOptions{
+		Title:     "Cursor Bridge",
+		Width:     420,
+		Height:    820,
+		MinWidth:  320,
+		MinHeight: 480,
+		Content:   ui.View(a.view),
+	})
+
+	mygo.Power.OnSuspend(func() { a.suspended.Store(true) })
+	mygo.Power.OnResume(func() {
+		a.suspended.Store(false)
+		a.startRefresh(true)
+	})
+
+	go a.loop()
+	a.startRefresh(true)
+	return nil
+}
+
+// loop refreshes machine status periodically while the app is in the
+// foreground.
+func (a *App) loop() {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-a.stopCh:
+			return
+		case <-t.C:
+			if a.suspended.Load() {
+				continue
+			}
+			a.startRefresh(false)
+		}
+	}
+}
+
+// ensureRuntimeLocked creates (or updates) the runtime client of a machine.
+// Caller holds a.mu.
+func (a *App) ensureRuntimeLocked(m profiles.Machine) *runtimeMachine {
+	if a.runtimes == nil {
+		a.runtimes = map[string]*runtimeMachine{}
+	}
+	key := a.repo.Key(m.ID)
+	cookie, _ := a.repo.Cookie(m.ID)
+	rt := a.runtimes[m.ID]
+	if rt != nil && rt.client != nil && rt.baseURL == m.BaseURL && rt.mode == m.AuthMode {
+		rt.client.SetKey(key)
+		if cookie.Value != "" {
+			rt.client.SetCookie(cookie)
+		}
+		return rt
+	}
+	client, err := bridgeclient.New(bridgeclient.Config{
+		BaseURL:       m.BaseURL,
+		AuthMode:      m.AuthMode,
+		Key:           key,
+		CookieValue:   cookie.Value,
+		CookieExpires: cookie.Expires(),
+		CookieOrigin:  cookie.Origin,
+	})
+	if err != nil {
+		client = nil
+	}
+	rt = &runtimeMachine{
+		client:   client,
+		baseURL:  m.BaseURL,
+		mode:     m.AuthMode,
+		status:   m.LastStatus,
+		lastErr:  m.LastError,
+		liveWait: map[string]bool{},
+	}
+	a.runtimes[m.ID] = rt
+	return rt
+}
+
+// replaceRuntime drops and recreates the runtime client of a machine (after
+// editing its address or credentials).
+func (a *App) replaceRuntime(m profiles.Machine) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.runtimes, m.ID)
+	a.ensureRuntimeLocked(m)
+}
+
+// dropRuntime removes a machine's runtime state.
+func (a *App) dropRuntime(id string) {
+	a.mu.Lock()
+	delete(a.runtimes, id)
+	a.mu.Unlock()
+}
+
+// flash shows a transient message on the root window.
+func (a *App) flash(msg string) {
+	a.mu.Lock()
+	a.flashText = msg
+	a.flashUntil = time.Now().Add(4 * time.Second)
+	home := a.home
+	a.mu.Unlock()
+	if home != nil {
+		home.Update(func() {})
+	}
+	time.AfterFunc(4*time.Second, func() {
+		if home == nil {
+			return
+		}
+		home.Update(func() {
+			a.mu.Lock()
+			if time.Now().After(a.flashUntil) {
+				a.flashText = ""
+			}
+			a.mu.Unlock()
+		})
+	})
+}
+
+// snapshotMachines returns the machine list with live runtime status for the
+// list view.
+func (a *App) snapshotMachines() []machineItem {
+	a.mu.Lock()
+	repo := a.repo
+	startupErr := a.startupErr
+	a.mu.Unlock()
+	_ = startupErr
+	if repo == nil {
+		return nil
+	}
+	machines := repo.List()
+	items := make([]machineItem, 0, len(machines))
+	a.mu.Lock()
+	for _, m := range machines {
+		it := machineItem{Machine: m, Status: m.LastStatus, LastError: m.LastError}
+		if rt := a.runtimes[m.ID]; rt != nil {
+			if rt.status != "" {
+				it.Status = rt.status
+			}
+			if rt.lastErr != "" {
+				it.LastError = rt.lastErr
+			}
+			it.Active = rt.active
+			it.Waiting = rt.waiting
+		}
+		if it.Status == "" {
+			it.Status = profiles.StatusUnknown
+		}
+		items = append(items, it)
+	}
+	a.mu.Unlock()
+	return items
+}

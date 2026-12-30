@@ -291,13 +291,14 @@ UI 建议：机器卡片在「上次可用地址」与「最近错误」之间�
 
 ## 5. 原生壳（Go / Mygo）
 
-### 5.1 页面与导航
+### 5.1 页面与导航（实施版）
 
-- 首页：**机器列表**（原生 `ui`/`ui/mobile`：`ListRow`、`SwipeRow`、`FloatingButton`、下拉刷新、`Drawer`/`TopBar` 等）。
-- 添加机器：原生表单（`Sheet` / 页面）+ 相机扫码（`plugins/camera`）。
-- 机器页：`Window.Push` 一个 **WebView 窗口**加载 `base_url`；返回回首页（返回行为见 §7.4）。
-- 设置：原生页面（通知开关、保活、凭据清理、关于/版本、日志导出）。
-- 可选：`mygo.NewTabs` 底部导航（机器 / 设置）；`mygo.PresentSheet` 做添加机器/编辑表单。
+- 根窗口：单个原生 UI 窗口（`ui.View`），自绘 `mobile.TopBar` + 内容 + `mobile.BottomBar`（「机器」/「设置」两个 tab）。
+- 首页「机器」：机器列表（`ListRow` + `SwipeRow` 编辑/删除、`FloatingButton` 添加、下拉刷新、状态/运行中/等待输入角标、气泡提示）。
+- 添加/编辑机器：**Push** 一个原生页面窗口（Android 显示 Material 工具栏与返回箭头），含地址/认证方式/密钥/动态码表单与扫码相机预览（`plugins/camera`）。
+- 机器页：**根窗口内的嵌入式 WebView**（`Window.NewWebView` + `ui.WebView`，见 §7.1/§7.4）+ 顶部细原生栏（「‹ 列表」/ 机器名 / 「刷新」）。不 Push 独立 Web 窗口：Android 返回键先走壳层的 `OverlayShortcut(KeyBack/Escape)` 处理（页面 `CanGoBack` → `Page.GoBack`，否则回机器列表）。
+- 设置：原生页面（刷新状态、清除凭据、关于与说明）。
+- 角色分工：`machinePageView` 渲染 WebView 页；编辑器/bottom bar/列表均在根窗口内切换。
 
 ### 5.2 添加机器流程
 
@@ -537,14 +538,16 @@ type APIError struct {
 
 ### 7.1 加载与信任边界
 
-- 用 `win.Page().LoadURL(base_url)` 加载远程页面；在 Mygo 中它属于 **untrusted page**：
+- 机器页使用**根原生窗口内的嵌入式 WebView**：`home.NewWebView(mygo.WebViewOptions{})` + `ui.WebView(c, web).Fill()`，上方一条细原生栏（「‹ 列表」/ 机器名 / 「刷新」）；不 Push 独立 Web 窗口（原因见 §7.4）。
+- 用 `Page.LoadURL(base_url + "/?shell=1")` 加载远程页面；在 Mygo 中它属于 **untrusted page**：
   - 不能调用 Go 方法（也不需要）；
   - 默认没有任何权限（麦克风/摄像头/定位/通知需 `SetPermissionHandler` 授权）；
   - 默认不下载任何东西（需 `OnWillDownload`）；
   - 默认不弹新窗口/不外开浏览器（需 `SetWindowOpenHandler`）；
   - 跨 origin 导航需要 `OnWillNavigate` 放行（默认不允许离开本 origin）。
-- 每台机器一个 WebView 窗口；页面与执行服务同源，所以页面自身所有 API 请求（相对路径）正常工作。
-- 页面加载前可先做一次壳层健康检查（`/healthz`）并显示加载/错误态；加载失败提供「重试 / 编辑地址 / 返回」。
+- 页面与执行服务同源，所以页面自身所有 API 请求（相对路径）正常工作。
+- 关闭机器页（「‹ 列表」或首页系统返回）时销毁 WebView；重新进入重新加载（会话 Cookie 仍在共享 Cookie 存储中）。
+- 加载失败兜底：`NewWebView`/`LoadURL` 出错时提示并回列表；页面级网络错误由 WebView 默认错误页 + 顶部「刷新」处理（真机后续可加轮询 `/healthz` 的加载/错误态）。
 
 ### 7.2 预置 Cookie 免登录（可选增强）
 
@@ -574,31 +577,35 @@ type APIError struct {
 - `isStandaloneDisplay()`（`execution-ui.js:13690-13698`）在普通 WebView 中为 false → `window.close()` 分支不会走。
 - 页面自有首页左右滑手势（`execution-ui.js:3437+`）会与 Android 边缘返回/预测性返回叠加。
 
-**设计决定**：
+**设计决定（结合 Mygo 0.11.1 Android 宿主的实际返回行为）**：
 
-1. Android 返回键必须走 Mygo WebView 的页面后退（Mygo 文档：web 窗口的 Android 返回「goes back in a page」），这样弹窗栈按页面预期逐层关闭。
-2. **已确认：做 `?shell=1` 壳模式**。从壳层机器列表进入机器页后，第一次按返回会先打开网页侧栏（不是直接回壳层列表），体验不对；约定如下：
-   - WebView 加载 `base_url/?shell=1`；页面在该参数下**跳过首页守卫历史条目与首页左右滑退出逻辑**（`armHomeGuard` / `requestHomeExit` / `handleHomeBackGesture` 相关，`execution-ui.js:3428-3545`），不再执行 `window.close()` / 首页 `history.back()`；
-   - 覆盖层返回栈（`trackOverlayOpen/Closed` + `popstate`，`execution-ui.js:3361-3426`）**保持不变**：返回先逐层关弹窗/面板；
-   - 覆盖层全部关闭且在首页时，系统返回交还壳层 → 关闭 WebView 窗口 / 回机器列表；
+> 实施时核对 Mygo 0.11.1 Android 宿主源码发现：`HostImpl.back()` 先调用 `Navigation.back()`，只要栈上有 Push 的窗口就**直接 pop 掉该窗口**，不会先把返回交给 WebView 页面 history（`HostImpl.kt` `back()` / `Navigation.canPop()`）。因此「Push 一个独立 WebView 窗口」做不到「返回先关页内弹窗」——已改为嵌入式 WebView。
+
+1. **机器页使用根窗口内嵌入式 WebView**（`Window.NewWebView` + `ui.WebView`），不 Push 独立 Web 窗口；系统返回由壳层自己处理：
+   - 机器页视图根元素每帧调用 `OverlayShortcut(0, ui.KeyEscape)` / `OverlayShortcut(0, ui.KeyBack)`：Mygo 的 native UI 据此上报 surface `back available`，Android 返回键交给 ui（`HostImpl.back()` → `surface.back()` 发送 Escape/KeyBack），而不是把 App 退到后台；
+   - 回调里：`Page.CanGoBack()` 为真 → `Page.GoBack()`（触发页面 `popstate`：先关顶层弹窗/面板，或从会话详情回会话列表）；否则 `closeMachine()` 销毁 WebView 回机器列表；
+   - 原生细栏提供「‹ 列表」（直接关闭机器页）与「刷新」，即使页面 history 异常也能一键回机器列表；Android 预测性返回由 `handleOnBackPressed` 承接（未接 Router，不做跟手预览动画）。
+2. **已确认：做 `?shell=1` 壳模式**。页面首页原本会压一条「首页守卫」历史条目（第一次返回打开网页侧栏），在嵌入式方案下也不该出现；约定如下：
+   - WebView 加载 `base_url/?shell=1`；页面在该参数下**跳过首页守卫历史条目与首页左右滑退出逻辑**（`armHomeGuard` / `requestHomeExit` / `handleHomeBackGesture` 相关），不再执行 `window.close()` / 首页 `history.back()`；
+   - 覆盖层返回栈（`trackOverlayOpen/Closed` + `popstate`）**保持不变**：返回先逐层关弹窗/面板；
+   - 覆盖层全关且在首页时 `Page.CanGoBack()` 为 false → 壳层关闭机器页回列表；
    - 页面内的 URL 同步（`paneUrlFor` / `syncUrl` / `history.replaceState/pushState`）保留 `shell=1` 查询参数，避免后退/刷新后丢失壳模式；页面显隐/主题/偏好/接口请求不受影响；
    - 不带 `shell=1` 时行为与现在完全一致（网页端/浏览器/PWA 零变化）；
-   - 该改动位于桥接仓库 `control/execution-ui.js`（+ `test/`），属已确认的服务端小改（§12.2）；App 对未包含该参数的旧版服务端自动退化（「首次返回开侧栏、再按一次回列表」），不报错。
-   - 若后续发现 Mygo 能拦截 WebView 返回，仍可作为补充手段；但不作为前置依赖。
+   - 该改动位于桥接仓库 `control/execution-ui.js`（+ `test/`），属已确认的服务端小改（§12.2），**已实现并通过执行测试**；App 对未包含该参数的旧版服务端自动退化（首页返回先触发页面首页守卫打开侧栏，再按一次回列表），不报错。
 3. 覆盖层在 WebView 中正常渲染；键盘/安全区问题见 §7.5；页面自建的「再返回一次退出页面」提示在壳模式下不再触发。
 
 ### 7.5 键盘与安全区
 
 - 页面使用 `100dvh`、`env(safe-area-inset-top/bottom)`、`window.visualViewport`（`execution-ui.js:4693, 4856-4857`；`execution.css` 多处）适配手机键盘/刘海。
-- Android WebView 需要宿主：软键盘 `adjustResize`（或等价的 IME inset 处理）+ edge-to-edge/display-cutout 配置，使 WebView 的 viewport 与 `env(safe-area-inset-*)` 正确。
-- 待验证：Mygo Android 宿主的 WebView 窗口默认行为；若键盘遮挡底部弹层/输入框，需用插件/原生模块调整 Activity 的 softInputMode 或窗口 insets。
+- Mygo Android 宿主源码：`WebWindow.kt` 的 `insetsChanged()` 按系统栏与键盘 inset 布局（`windowSoftInputMode="adjustResize"`），`HostWindow.covered()` 提供 inset；嵌入式 WebView 位于原生 UI 安全区内，需真机确认键盘弹起时底部弹层/输入框是否被遮挡、以及 `env(safe-area-inset-*)` 是否重复留白。
+- 若真机出现遮挡/双重安全区：用小程序调整原生窗口布局（例如顶部栏高度、是否额外 padding）或向 Mygo 反馈；属于真机验证项 S4。
 
 ### 7.6 明文 HTTP（局域网）
 
 **已确认：Release 仅支持 HTTPS**（固定域名 / 快速隧道 / 外部入口），不为 Release 做局域网明文放行；`http://` 地址仅 Debug 构建允许，用于开发调试。
 
 - **Go 侧 `net/http`**：不受 Android「cleartext traffic」策略限制（该策略约束 Java/WebView 网络栈），Debug 构建下 `http://<LAN-IP>:3590` 的壳层请求可用。
-- **WebView 侧**：Android 9+ 默认阻止明文 HTTP；Mygo 配置只有 `android.cleartextLocalhost`（仅 `localhost/127.0.0.1/::1`），没有任意 host 的 cleartext 白名单配置。因此 Debug 构建下 WebView 加载 `http://局域网IP:3590` 也可能被拦——仅用于开发验证，不是验收项；Release 构建在添加机器时就拒绝 `http://` 地址并提示「请使用 HTTPS 地址（固定域名 / 隧道）」。
+- **WebView 侧**：Android 9+ 默认阻止明文 HTTP；Mygo 0.11.1 生成的 manifest 没有任何明文放行配置（也没有 network security config 入口；文档里提到的 `cleartextLocalhost` 在 0.11.1 代码中不存在），因此 Android 构建统一只接受 `https://` 地址：App 在 Android 上直接拒绝 `http://` 并提示「仅支持 HTTPS 地址（固定域名 / 快速隧道）」；桌面开发构建（`runtime.GOOS != "android"`）允许 `http://` 便于本机联调。
 - 后续如确有局域网明文需求，再由 Mygo 插件/native module 注入 `networkSecurityConfig` 或 `usesCleartextTraffic`（插件可带 Android 源码、manifest 条目与 Gradle 依赖），不属于本期范围。
 
 ### 7.7 已核实的页面行为清单（实施依据）
@@ -608,8 +615,8 @@ type APIError struct {
 | 登录遮罩 | 页内覆盖层；三模式（密钥/动态码/两者）；`#k=` 旧链接兼容并清 hash | 可直接用；壳层预置 Cookie 可跳过 |
 | 轮询 | 约 1.2s ETag 轮询；SSE 仅当前会话（fetch stream + headers） | 页面自己维护；壳层不复用页面轮询 |
 | 弹窗 | 全部自绘覆盖层；无 `alert/confirm/prompt`、无 `window.open`、无 `<dialog>` | WebView 正常渲染，无需 JS 对话框回调 |
-| 返回/弹窗关闭 | `history.pushState` 覆盖层栈 + 首页守卫 + 自建首页滑动 | 需依赖 WebView `goBack`；接受「首次返回开侧栏」或做壳模式 |
-| 文件选择 | `<input type=file>`；仅对「小米 UA + standalone」探测并弹兜底提示（`execution-ui.js:13684-13702, 13810-13826`） | Mygo WebView 若未实现文件选择回调会**静默失败**；必须 Spike 验证；不行则写插件/原生模块 |
+| 返回/弹窗关闭 | `history.pushState` 覆盖层栈 + 首页守卫 + 自建首页滑动 | 嵌入式 WebView + 壳层 `OverlayShortcut(KeyBack/Escape)` → `Page.GoBack()` / 首页回列表；`?shell=1` 去掉首页守卫（真机验证） |
+| 文件选择 | `<input type=file>`；仅对「小米 UA + standalone」探测并弹兜底提示（`execution-ui.js:13684-13702, 13810-13826`） | 已核对 Mygo 0.11.1 Android `WebWindow.kt`：实现 `onShowFileChooser`（`FileChooserParams.createIntent()` + 系统选择器）与 `onPermissionRequest`（先问 `SetPermissionHandler`，再申请系统 `RECORD_AUDIO`/`CAMERA`）；真机验证（S5/S6） |
 | 语音 | `getUserMedia` + AudioContext；`voiceSecureContext()` 要求 https 或 localhost（`execution-ui.js:6041-6049`） | 局域网 http 下语音不可用（页内会提示）；https + 麦克风权限可用 |
 | 下载 | blob + `a.download`（`execution-ui.js:14245`） | WebView 需 `OnWillDownload`，blob 支持待验证 |
 | 复制 | `navigator.clipboard` 不可用时回退 `execCommand('copy')`（`execution-ui.js:13777-13807`） | http 非安全上下文仍可用 |
@@ -710,16 +717,16 @@ cursor-bridge-app/
 
 - Mygo 工程骨架、`internal/profiles`、`internal/bridgeclient`（auth / overview / state / live / errors / tests）。
 - 原生壳：机器列表、添加机器（扫码/手填、三模式认证、`/healthz` 校验；Release 仅接受 `https://`）、编辑（名称/地址/认证方式）、删除（清 Secrets + WebView Cookie）、下拉刷新、状态展示（在线/离线/需验证/限流）。
-- WebView 宿主：每机一个页面窗口，加载 `base_url/?shell=1`；`SetPermissionHandler`/`OnWillDownload`/`OnWillNavigate`/`SetWindowOpenHandler`、可选 Cookie 预置、加载/错误态与重试。
+- WebView 宿主：根窗口嵌入式 WebView，加载 `base_url/?shell=1`；`SetPermissionHandler`/`OnWillDownload`/`OnWillNavigate`/`SetWindowOpenHandler`、Cookie 预置/回读同步、`OverlayShortcut` 返回处理、顶部细原生栏（返回列表/刷新）。
 - 桥接仓库配套小改：`execution-ui.js` 支持 `?shell=1` 壳模式（+ 测试；默认行为不变，见 §12.2）。
-- 凭据持久化（Secrets）、App 重启/后台恢复（`mygo.KeepState` + profile 存储）。
-- 基础设置页（清除凭据、关于、日志脱敏）。
+- 凭据持久化（Secrets）、App 重启恢复（机器列表 JSON + Secrets；WebView 会话 Cookie 回读同步）。
+- 基础设置页（清除凭据、关于、隐私/使用边界说明）。
 - release 构建脚本（仅 arm64）与 README 运行说明。
 
 验收：
 
 1. 能添加 2 台以上机器（均为 https 地址，如固定域名 / 隧道 / 外部入口；Debug 构建可加局域网 http），各自登录方式不同（key / key+totp / totp）。
-2. 进入每台机器能完成网页端全套核心操作（看会话、发消息、停止、回答 AskQuestion、传图）；机器页首页按返回直接回机器列表（`?shell=1`），弹窗内返回先关弹窗。
+2. 进入每台机器能完成网页端全套核心操作（看会话、发消息、停止、回答 AskQuestion、传图）；系统返回在页内先关弹窗/回会话列表，到页面首页再返回回机器列表（`?shell=1`），顶部「‹ 列表」随时直接回列表。
 3. PC 执行服务重启后，回到 App 自动换 token 不要求重登；密钥轮换/禁用后进入 401 → 提示重登。
 4. 快速隧道换址后：卡片显示离线/地址失效提示；编辑地址后可重新登录使用。
 5. App 杀进程重开：机器列表与凭据仍在；进入页面免登录（或按降级方案输一次）。
@@ -746,7 +753,7 @@ cursor-bridge-app/
 - [ ] 多机（≥2 台）并行管理与切换，互不串 Cookie/token。
 - [ ] 三认证模式全通过；恢复码可用；`totp_required` 自动切模式。
 - [ ] Host 421 / Origin 403 / token 403 / 401 / 429 / 503 / 网络错误均有明确 UI 文案与正确动作。
-- [ ] WebView 页面弹窗、返回（含 `?shell=1`：首页返回直接回机器列表）、键盘、文件选择、复制、下载行为符合 §7 结论。
+- [ ] WebView 页面弹窗、返回（弹窗内返回先关弹窗、详情返回回页内列表、首页返回回机器列表、顶部「‹ 列表」直接回列表）、键盘、文件选择、复制、下载行为符合 §7 结论。
 - [ ] Release 构建添加机器仅接受 `https://` 地址；拒绝 `http://` 并给出提示。
 - [ ] 纯 Go 包（`bridgeclient` 等）不依赖 Mygo/Android（为后续 iOS/桌面端分层验收）。
 - [ ] 无密钥/ Cookie 泄漏（日志、错误、导出、截图）。
@@ -770,8 +777,8 @@ cursor-bridge-app/
 |---|---|---|
 | Mygo 移动端较新、文档/API 变动 | 宿主能力不足或行为不符预期 | Phase 0 先 Spike，固定 Mygo 版本；保留插件/原生模块兜底；关注上游更新 |
 | WebView 明文 HTTP（局域网） | 局域网 http 页面在 Release 可能被拦 | 已确认 Release 仅支持 HTTPS；Debug 仅作开发记录；后续确有需求再做 networkSecurityConfig 插件 |
-| 远程 WebView 文件选择回调缺失 | 附件上传「点了没反应」 | Spike 验证；写 native module/plugin 桥接 `onShowFileChooser`；或原生附件入口 |
-| 页面首页守卫与壳层返回冲突 | 返回需按两次 / 体验不一致 | 已确认做 `?shell=1` 壳模式（§12.2，Phase 1 配套）；旧版服务端自动降级；可再叠加壳层返回拦截/顶部返回按钮 |
+| 远程 WebView 文件选择回调缺失 | 附件上传「点了没反应」 | 已核对 Mygo 0.11.1 Android `WebWindow.kt` 有 `onShowFileChooser`；真机 S5 验证；异常则写 native module 兜底 |
+| 页面首页守卫与壳层返回冲突 | 返回需按两次 / 体验不一致 | 已改为嵌入式 WebView + `OverlayShortcut` 返回处理 + `?shell=1`（§7.4，已实现）；旧版服务端自动降级 |
 | `?shell=1` 需改桥接仓库网页脚本 | App 与网页端版本需协调 | 参数向后兼容：旧版服务端自动退化；改动仅 `execution-ui.js` + 测试，默认行为不变 |
 | 键盘/安全区/预测性返回手势 | 弹窗被遮挡、误触退出 | 真机矩阵验证；宿主 insets/softInputMode 调整；必要时壳模式 |
 | Cookie 预置在 Android WebView 不可靠 | 每次进页面要登录 | 退化：页面登录兜底；壳层独立 Cookie + Secret 存储，仍可做状态轮询 |
@@ -857,9 +864,53 @@ cursor-bridge-app/
 - `docs/mobile/README.md`：移动端运行模型、工具链、构建/发布、生命周期、返回键、键盘/安全区、存储与 Cookie
 - `docs/mobile/interface.md`：移动端 UI/导航/手势/输入/phone widgets
 - `docs/mobile/plugins.md`：native modules、JSON 插件、Kotlin 宿主与权限
-- `docs/configuration.md`：`android.*` 配置（`cleartextLocalhost`、`abis`、`permissions` 等）
+- `docs/configuration.md`：`android.*` 配置（`minSdk`、`abis`、`permissions`、`identifier` 等；0.11.1 代码中无明文 HTTP 放行配置项）
 - `docs/frontend.md`：远程页面 `LoadURL`、untrusted page、`SetPermissionHandler` / `OnWillDownload` / `SetWindowOpenHandler` / `OnWillNavigate`
 - `docs/app.md`：`mygo.Cookies`（Set/List/Delete/Clear）、Cookie 字段、Sessions
 - `plugins/camera`：CameraX + ZXing 扫码（`OnCode`、`ReadCodes`、`TakePhoto`）
 - `plugins/push`：FCM（Android）`Configure`/`Register`/`OnMessage`/`OnOpened`
 - `plugins/background`：WorkManager（Android）/ BGTaskScheduler（iOS），最小 15 分钟周期
+
+---
+
+## 15. 实施记录（2026-12-31）
+
+### 15.1 开发环境（本机）
+
+- Go 1.27.5（`D:\Tools\go`；系统原为 1.22.4）
+- Mygo CLI 0.11.1（`go install github.com/egoist/mygo/cmd/mygo@latest`；go.mod 以 `tool` 固定同版本）
+- JDK 17（`C:\Program Files\Java\jdk-17`）
+- Android SDK（`D:\Android\Sdk`）：platform-tools 37.0.3、platforms;android-36、build-tools;36.0.0、ndk;29.0.14206865
+- 环境变量：`ANDROID_HOME`/`ANDROID_SDK_ROOT=D:\Android\Sdk`、`JAVA_HOME=JDK 17`；`GOPATH=D:\Tools\gopath`、`GOPROXY=https://goproxy.cn,direct`
+- 构建命令：`go tool mygo build -platform android/arm64`
+
+### 15.2 已验证事项（无需真机）
+
+| 项 | 结论 |
+|---|---|
+| 构建 | `go tool mygo build -platform android/arm64` 成功产出 `build/android/cursor-bridge-0.1.0.apk`（15.2 MB）与 `.aab`（8.5 MB），debug key 签名（未配置 release keystore） |
+| Go 测试 | `go test ./...` 全通过：`bridgeclient`（三认证模式 / 403 自动重登 / 401/429/421/503 / ETag / Cookie）、`profiles`（CRUD / Secrets / 文件存储 / 损坏文件报错）、`app`（配对解析 / 状态分类 / 无头 UI：空态、tab 切换、机器卡片、删除弹窗、三种编辑器模式） |
+| 桥接仓库改动 | `control/execution-ui.js` 增加 `SHELL_MODE`（`?shell=1` 跳过首页守卫/首页滑动退出等 7 处）；`test/execution.test.js` 增加断言；`node --test test/execution.test.js`：26 pass / 47 skip（缺 sqlite3 的 DB 用例）/ 0 fail |
+| 真实桥接探测 | `bridgeclient` 直连本机真实桥接 `https://tunnel-2.230350.xyz`（读取现有 key 模式密钥，仅用于登录，不打印/不落盘）：`/healthz`、`/auth`（key）、`/overview`（host=Windows / DESKTOP-525VKL7，4 个项目）、ETag `unchanged`、Cookie 30 天均通过 |
+| 隔离测试服务 | 临时 home（`test/tmp/home`）+ 复制 `bridge.db` + 测试密钥 + `node control/execution-server.js --port 13591 --host 127.0.0.1`（sqlite3 用 Android platform-tools 的 `sqlite3.exe` 加入 PATH）；经 localhost.run HTTPS 隧道（`https://1dcda218d12acc.app.lhr.life`）探测 `/auth`/`overview`（host=测试机）通过；`/execution-ui.js` 含 `SHELL_MODE` |
+| Mygo 0.11.1 源码核对 | Android `WebWindow.kt` 已实现 `onShowFileChooser`、`onPermissionRequest`、`insetsChanged`（insets/adjustResize）；生成的 manifest 无明文放行；Android `HostImpl.back()` 先 pop Push 窗口 ⇒ 机器页改为嵌入式 WebView + `OverlayShortcut`；`mygo.Cookies` 的 jar 不返回 Max-Age 过期时间 ⇒ `bridgeclient` 自行记录 Cookie 过期 |
+
+### 15.3 已实现功能（Phase 1 MVP）
+
+- `internal/bridgeclient`：`Auth`（key / totp / key+totp；`X-MagpieBridge-Key` 只在登录时对 key/key+totp 发送，普通请求只在 key 模式发送 key 头）、Cookie jar + 持久化记录（值/过期/Origin）、`Overview` / `Live`（ETag、`host`、`interactions`）、403 `控制口令无效` 自动重登一次、401/429/421/503 错误分类与中文提示、地址规范化/校验。
+- `internal/profiles`：机器 profile（UUID、Label/BaseURL/AuthMode/Host 缓存/状态/时间）、文件存储（原子写；坏文件报错不覆盖）、Mygo Secrets 适配（Keystore）、CRUD、凭据清理、状态保存与主机改名同步。
+- `internal/app`：
+  - 机器列表（状态 / 运行中 / 等待输入、下拉刷新、左滑编辑/删除、空态、提示条、添加 FAB）；
+  - 添加/编辑（Android 仅 HTTPS、桌面开发允许 http、`/healthz` + `Auth` + `Overview` 验证、三模式表单、二维码纯地址/旧 `#k=` 解析、camera 扫码预览；编辑留空沿用凭据、换 origin 清旧 Cookie、`totp_required` 提示切换模式）；
+  - 删除（确认弹窗、清 Secrets + WebView Cookie）、清除全部凭据（确认弹窗）；
+  - 嵌入式机器页（`?shell=1`、顶部「‹ 列表 / 机器名 / 刷新」、Cookie 预置、`SetPermissionHandler`（仅本机 origin 麦克风/相机）、下载默认保存、导航仅限本机 origin、拒绝 window.open、登录后 Cookie 回读同步）；
+  - 返回键（`OverlayShortcut(KeyBack/Escape)` → `Page.CanGoBack ? GoBack : closeMachine`）；
+  - 状态监控（启动 / 回前台 / 15s 定时 / 手动刷新；并发 4；ETag；`Live` 统计等待输入（最多 2 个运行中会话）；429 退避；`needs_auth` / `offline` 分类）；
+  - 设置 / 关于页（刷新、清凭据、HTTPS 说明、后台通知未启用说明、Keystore 说明）。
+
+### 15.4 尚未完成 / 明日真机验证
+
+- **真机 E2E（USB 连接）**：S1–S10，重点验证 WebView 加载/登录、Cookie 预置、系统返回（弹窗 → 详情 → 首页 → 回机器列表）、键盘/安全区、文件选择、相机扫码、麦克风权限、下载；用真实桥接（key / key+totp 设备）与隔离测试服务（HTTPS 隧道 + `?shell=1`）各测一遍。详见 `docs/testing.md`。
+- Phase 2：后台通知（前台服务 / FCM 未选型）、通知去重与点击直达、持久化等待状态；SSE 客户端未实现（当前 Overview + Live 轮询）。
+- 可选服务端改动：`host.instanceId` 未做；`?shell=1` 已在桥接仓库工作区实现并通过测试，但按要求**未提交**。
+- 图标/启动屏/版本策略、release keystore 签名、`mygo publish` 未配置。

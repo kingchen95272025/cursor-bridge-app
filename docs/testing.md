@@ -1,0 +1,108 @@
+# 真机测试指南（明日 E2E）
+
+> 对应 `docs/design.md` §9.1 Phase 0 Spike 与 §9.5 验收清单。Android 设备通过 USB 连接本机（开发者选项 + USB 调试授权）。
+
+## 1. 产物与安装
+
+- APK：`build/android/cursor-bridge-0.1.0.apk`（arm64-v8a，debug key 签名）
+- AAB：`build/android/cursor-bridge-0.1.0.aab`
+- 安装（设备出现后）：
+
+```sh
+export PATH="/d/Android/Sdk/platform-tools:$PATH"
+adb devices
+adb install -r build/android/cursor-bridge-0.1.0.apk
+```
+
+> 如果重新构建后覆盖安装：`adb install -r` 即可（同一 debug key 签名）。
+> 卸载：`adb uninstall com.cursorbridge.app`。注意连接密钥存在系统 Keystore、机器列表在 App 私有目录；卸载会清空本机配置。
+
+## 2. 两个测试后端
+
+### A. 真实桥接（本机已运行，HTTPS 固定隧道）
+
+- 地址：`https://tunnel-2.230350.xyz`（Cloudflare 命名隧道 → 本机执行服务 `13590`，0.3.79 已安装版本）
+- 机器名：`Windows`（系统主机名 DESKTOP-525VKL7）
+- 认证设备（在电脑控制台「远程控制 → ① 连接密钥」查看/复制）：
+  - `设备 1`：`连接密钥 + 动态密码`（需要 Authenticator 动态码；可用恢复码）
+  - `设备 2`：`连接密钥`（推荐先用它测登录）
+- 说明：已安装的 0.3.79 执行页**还不含** `?shell=1` 壳模式（本机仓库工作区已改但未发布），返回行为会退化：页面首页第一下返回会打开网页侧栏，第二下回机器列表。用它验证 HTTPS / 登录 / Cookie / 页面 / 文件选择 / 语音 / 多机状态等真实链路。
+- ⚠ 真实桥接连着真实会话数据：**不要**在测试里随意发消息、停止运行、删除会话或改设置；只读浏览 + 登录即可（需要写操作验收时先确认会话无影响）。
+
+### B. 隔离测试服务（仓库工作区代码，含 `?shell=1`）
+
+- 临时数据目录：`test/tmp/home`（`AppData/Roaming/magpie-cursor-bridge/` 下为测试设置与 `bridge.db` 副本）
+- 端口：`127.0.0.1:13591`（仅本机回环）
+- 机器名：`测试机`；测试连接密钥：`test-key-0123456789abcdef`（仅测试用，key 模式）
+- 启动命令（需要 `sqlite3.exe` 在 PATH，可用 Android platform-tools 自带）：
+
+```sh
+TMP='D:/UGit/cursor-bridge-app/test/tmp/home'
+cd /d/UGit/magpie-agent-cursor-bridge-enhanced
+env PATH="/d/Android/Sdk/platform-tools:$PATH" \
+  CURSOR_BRIDGE_HOME="$TMP" \
+  APPDATA="$TMP/AppData/Roaming" \
+  LOCALAPPDATA="$TMP/AppData/Local" \
+  node control/execution-server.js --port 13591 --host 127.0.0.1
+```
+
+- 暴露 HTTPS（Android 构建只接受 `https://`；本机 Cloudflare 快速隧道当前被限流 429，用 localhost.run 临时隧道）：
+
+```sh
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:13591 nokey@localhost.run
+# 日志中出现形如 https://<random>.app.lhr.life 的地址后，把它写入测试设置并同步：
+# test/tmp/home/AppData/Roaming/magpie-cursor-bridge/bridge-settings.json 的 executionRemoteUrl = <该 https 地址>
+```
+
+> 执行服务每次请求读取设置；改完 `executionRemoteUrl` 后马上生效（已 armed：`executionAccessRequired=true` + 启用的 key）。
+> localhost.run 免费隧道较慢（约 1–9 秒/请求）且重连会换域名；如地址失效，重新起隧道并更新 `executionRemoteUrl`，再在 App 编辑机器地址。
+> ⚠ 隔离服务的控制通道（发消息/停止/回答）仍连本机真实 Cursor Agent Host；测试只做只读页面与登录/返回验证，避免写操作。
+
+### C. 多机验证
+
+- 在 App 里同时添加：
+  1. `https://tunnel-2.230350.xyz`（真实桥接，key 或 key+totp）
+  2. 隔离服务的 localhost.run 地址（`?shell=1` 新版页面，key 模式）
+- 机器列表应显示两台；分别显示 host 名 `Windows` / `测试机`；状态在线；带「运行中/等待输入」角标时按下文刷新验证。
+- 也可把隔离服务重启并换隧道地址来模拟「快速隧道换址」：App 卡片应显示离线/错误 → 编辑地址后重新验证成功。
+
+## 3. 真机验收清单
+
+| # | 项目 | 步骤 | 通过标准 |
+|---|---|---|---|
+| S1 | 启动与空态 | 打开 App；看首页 | 显示 TopBar「机器」、底部「机器/设置」、空态「还没有机器」与 FAB「+」；不崩溃 |
+| S2 | 添加（手填） | 点 + → 输入地址/选「连接密钥」/粘贴密钥 → 验证并保存 | 返回列表并出现卡片（名称/主机名/在线）；重启 App 仍在；再次进入无需重输密钥（Cookie 预置） |
+| S3 | 添加（扫码） | 在电脑控制台展示「手机扫码访问」二维码 → App 点 + → 扫码添加 → 对准 | 相机预览出现；识别后地址自动填入；保存成功；相机释放 |
+| S4 | 动态密码模式 | 添加/编辑真实桥接 `设备 1`：选「连接密钥 + 动态密码」，输入密钥 + Authenticator 当前 6 位码 | 验证成功；错误动态码提示「动态码不正确或已过期」；只选「连接密钥」时提示切到双因素模式 |
+| S5 | 仅动态密码（可选） | 在控制台为某测试密钥设「仅动态密码」→ App 选「仅动态密码」输入 6 位码 | 验证成功；无 key；Cookie 过期后（或控制台重新绑定后）提示重新验证 |
+| S6 | 机器页与 Cookie | 点卡片进入真实桥接 | 页面加载出执行页（顶部细栏「‹ 列表 / Windows / 刷新」）；若壳层已登录则直接进入，否则显示页面登录遮罩可输入 |
+| S7 | 返回键（新版 `?shell=1`，隔离服务） | 进入隔离服务 → 打开一个会话详情 → 打开任意弹窗（如消息操作/设置）→ 逐级按系统返回 | 返回先关弹窗 → 再回会话列表 → 再回机器列表（机器列表显示）；顶部「‹ 列表」随时直接回列表；列表页再按返回退到后台（不闪退） |
+| S8 | 返回键（旧版 0.3.79 真实桥接） | 同上，但首页第一下返回 | 旧版页面首页第一下返回打开网页侧栏（预期降级），第二下回机器列表 |
+| S9 | 文件选择 | 机器页附件面板点「照片/拍照/文件」 | 系统选择器弹出（Mygo Android 已实现 `onShowFileChooser`）；选图可上传；失败记录现象 |
+| S10 | 键盘/安全区 | 底部输入框、弹窗输入、TOTP 输入聚焦 | 键盘不遮挡输入框/弹窗按钮；顶部不被状态栏/刘海遮挡；无双重留白 |
+| S11 | 麦克风/语音 | HTTPS 机器页打开语音输入（需页面设置开启麦克风按钮） | 首次弹出系统麦克风授权；授权后可用；拒绝后页内提示不可用 |
+| S12 | 下载 | 文件预览/附件点下载 | 保存到系统下载目录或给出明确行为（blob 支持以真机为准） |
+| S13 | 多机与状态 | 添加真实 + 隔离两台；下拉刷新；看设置「刷新全部状态」 | 两台独立显示；状态在线；主机名分别正确；离线/需验证/限流文案正确 |
+| S14 | 服务重启/令牌失效 | 重启隔离执行服务（或等真实桥接重启）后下拉刷新 | 自动换新 token，不要求重登；仍显示在线 |
+| S15 | 密钥失效 | 编辑/轮换测试密钥或在控制台禁用后刷新 | 状态变「需验证」，提示重新输入密钥/动态码；编辑保存新凭据后恢复在线 |
+| S16 | 删除与清凭据 | 左滑机器 → 删除；设置 → 清除全部已保存凭据 | 删除后卡片消失、凭据清除；清凭据后卡片变「需验证」；确认弹窗可用 |
+| S17 | 编辑地址 | 左滑编辑 → 改地址/名称/认证方式 → 保存 | 保存后列表更新；换域名后旧 Cookie 失效需重新验证（符合预期） |
+| S18 | 后台/前台 | 机器页按 Home 退后台再回来；切 Wi-Fi/飞行模式 | 回前台状态刷新正常；断网时卡片离线、恢复后自动/下拉恢复在线 |
+| S19 | 安全 | 抽查日志/界面/错误文案 | 不显示连接密钥/动态码/Cookie 明文；错误信息为中文提示 |
+| S20 | 安装包 | `adb install` Release APK | 安装成功（arm64v8a，targetSdk 36，minSdk 26） |
+
+## 4. 本机自动化辅助（可选）
+
+- 检测设备：`adb devices`（USB 调试授权后出现 `device`）。
+- 看日志：`adb logcat -s mygo Go AndroidRuntime chromium`。
+- 截图：`adb exec-out screencap -p > shot.png`；导出 UI 树：`adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml`。
+- 重新构建：`go tool mygo build -platform android/arm64`（约 15 秒增量 / 首次约 6 分钟）。
+
+## 5. 已知限制（测试时不要误判为 Bug）
+
+- 当前只做**前台**状态刷新与等待输入计数；**没有**后台通知/推送（Phase 2）。
+- Android 构建只接受 `https://` 地址；`http://` 局域网地址会被拒绝（桌面开发构建才允许 http）。
+- 壳层对同一 host 不同端口的机器共享 WebView Cookie（Cookie 不按端口隔离）；多机请用不同域名/IP（真实隧道域名与 localhost.run 域名天然不同）。
+- 隔离服务的 localhost.run 隧道不稳定、延迟高，重连换域名后需更新 `executionRemoteUrl` 与 App 机器地址。
+- 旧版执行服务（0.3.79 已安装）无 `?shell=1`：首页第一下返回会开网页侧栏（见 S8）。
+- 写操作（发消息/停止/回答/删除会话）在隔离服务上会连到本机真实 Agent Host；未做专门隔离，测试时避免误操作真实会话。

@@ -1,0 +1,439 @@
+package bridgeclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestNormalizeBaseURL(t *testing.T) {
+	cases := []struct {
+		in      string
+		allow   bool
+		want    string
+		wantErr bool
+	}{
+		{"tunnel.example.com", false, "https://tunnel.example.com", false},
+		{"https://Tunnel.Example.com/", false, "https://tunnel.example.com", false},
+		{"https://example.com:8443", false, "https://example.com:8443", false},
+		{"http://192.168.1.5:3590", false, "", true},
+		{"http://192.168.1.5:3590/", true, "http://192.168.1.5:3590", false},
+		{"https://user:pass@example.com", false, "", true},
+		{"https://example.com/path", false, "", true},
+		{"https://example.com/?a=1", false, "", true},
+		{"https://example.com/#k=x", false, "", true},
+		{"", false, "", true},
+		{"ftp://example.com", false, "", true},
+		{"https://example.com:99999", false, "", true},
+		{"https://[::1]:3590", true, "https://[::1]:3590", false},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeBaseURL(tc.in, tc.allow)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("NormalizeBaseURL(%q,%v) = %q, want error", tc.in, tc.allow, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("NormalizeBaseURL(%q,%v) error: %v", tc.in, tc.allow, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("NormalizeBaseURL(%q,%v) = %q, want %q", tc.in, tc.allow, got, tc.want)
+		}
+	}
+	if got := PageURL("https://example.com/"); got != "https://example.com/?shell=1" {
+		t.Errorf("PageURL = %q", got)
+	}
+	if got := OriginOf("https://example.com:8443/"); got != "https://example.com:8443" {
+		t.Errorf("OriginOf = %q", got)
+	}
+}
+
+// fakeExec is a small stand-in for control/execution-server.js with the same
+// auth contract (key / totp / key+totp, per-process token, cookie, 421/429).
+type fakeExec struct {
+	mu       sync.Mutex
+	required bool
+	mode     string
+	key      string
+	token    string
+	cookie   string
+	code     string
+	srv      *httptest.Server
+	authN    int
+	seq      int
+}
+
+func newFakeExec(t *testing.T, mode string, required bool) *fakeExec {
+	f := &fakeExec{required: required, mode: mode, key: "k-0123456789abcdef", code: "123456"}
+	f.token = "token-1"
+	f.cookie = "ek_test.hmac"
+	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeExec) url() string { return f.srv.URL }
+
+func (f *fakeExec) newTokenLocked() string {
+	f.seq++
+	f.token = "token-" + string(rune('1'+f.seq))
+	return f.token
+}
+
+func (f *fakeExec) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Origin") != "" {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("origin not allowed"))
+		return
+	}
+	switch r.URL.Path {
+	case "/healthz":
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	case "/api/execution/auth":
+		f.authN++
+		if !f.required {
+			writeJSON(w, 200, map[string]any{"ok": true, "token": f.token, "accessRequired": false})
+			return
+		}
+		keyHdr := r.Header.Get(HeaderKey)
+		var body struct {
+			TOTP string `json:"totp"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		// Existing cookie session with no key header.
+		if keyHdr == "" && cookieMatches(r, f.cookie) {
+			writeJSON(w, 200, map[string]any{"ok": true, "token": f.token, "accessRequired": true})
+			return
+		}
+		switch f.mode {
+		case "key":
+			if keyHdr == f.key {
+				http.SetCookie(w, &http.Cookie{Name: CookieName, Value: f.cookie, Path: "/", MaxAge: 3600, HttpOnly: true})
+				writeJSON(w, 200, map[string]any{"ok": true, "token": f.token, "accessRequired": true})
+				return
+			}
+		case "key+totp":
+			if keyHdr == f.key {
+				if body.TOTP == "" {
+					writeJSON(w, 401, map[string]any{"ok": false, "code": "totp_required", "mode": "key+totp", "error": "需要动态密码"})
+					return
+				}
+				if body.TOTP == f.code {
+					http.SetCookie(w, &http.Cookie{Name: CookieName, Value: f.cookie, Path: "/", MaxAge: 3600, HttpOnly: true})
+					writeJSON(w, 200, map[string]any{"ok": true, "token": f.token, "accessRequired": true})
+					return
+				}
+				writeJSON(w, 401, map[string]any{"ok": false, "code": "totp_invalid", "error": "动态码不正确或已过期"})
+				return
+			}
+		case "totp":
+			if keyHdr == "" && body.TOTP == f.code {
+				http.SetCookie(w, &http.Cookie{Name: CookieName, Value: f.cookie, Path: "/", MaxAge: 3600, HttpOnly: true})
+				writeJSON(w, 200, map[string]any{"ok": true, "token": f.token, "accessRequired": true})
+				return
+			}
+		}
+		writeJSON(w, 401, map[string]any{"ok": false, "code": "access_key_required", "error": "需要连接密钥"})
+		return
+	}
+
+	// Everything else is guarded: access (cookie / plain key) then token.
+	if f.required {
+		keyHdr := r.Header.Get(HeaderKey)
+		authorized := false
+		if keyHdr == "" {
+			authorized = cookieMatches(r, f.cookie)
+		} else if f.mode == "key" && keyHdr == f.key {
+			authorized = true
+		}
+		if !authorized {
+			writeJSON(w, 401, map[string]any{"ok": false, "code": "access_key_required", "error": "需要连接密钥"})
+			return
+		}
+	}
+	if r.Header.Get(HeaderToken) != f.token {
+		writeJSON(w, 403, map[string]any{"ok": false, "error": "控制口令无效"})
+		return
+	}
+	switch r.URL.Path {
+	case "/api/execution/overview":
+		if r.URL.Query().Get("etag") == "e1" {
+			writeJSON(w, 200, map[string]any{"ok": true, "unchanged": true, "etag": "e1", "host": map[string]any{"name": "书房电脑", "system": "desk", "custom": true}})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "etag": "e1", "mode": "default", "settingsVersion": 3,
+			"host":     map[string]any{"name": "书房电脑", "system": "desk", "custom": true},
+			"exists":   true,
+			"selected": "c1",
+			"projects": []map[string]any{{
+				"key": "p1", "name": "proj", "sessions": []map[string]any{{"id": "c1", "title": "会话一", "running": true, "updatedAt": 10}},
+			}},
+			"active": []map[string]any{{"id": "c1", "title": "会话一", "running": true, "updatedAt": 10}},
+		})
+	case "/api/execution/live":
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "etag": "l1", "host": map[string]any{"name": "书房电脑", "system": "desk", "custom": true},
+			"conversationId": "c1", "exists": true,
+			"live":         map[string]any{"state": "waiting", "label": "等待客户端响应"},
+			"interactions": []map[string]any{{"interactionId": "i1", "kind": "ask_question"}},
+		})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func cookieMatches(r *http.Request, want string) bool {
+	ck, err := r.Cookie(CookieName)
+	return err == nil && ck.Value == want
+}
+
+func TestKeyModeAuthAndRequests(t *testing.T) {
+	f := newFakeExec(t, "key", true)
+	c, err := New(Config{BaseURL: f.url(), AuthMode: AuthKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// No key and no cookie: needs auth.
+	if _, err := c.Overview(ctx, ""); !IsNeedsAuth(err) {
+		t.Fatalf("Overview without credentials error = %v, want 401", err)
+	}
+	res, err := c.Auth(ctx, f.key, "")
+	if err != nil {
+		t.Fatalf("Auth: %v", err)
+	}
+	if res.Token == "" || res.CookieValue != f.cookie || !res.AccessRequired {
+		t.Fatalf("Auth result = %+v", res)
+	}
+	ov, err := c.Overview(ctx, "")
+	if err != nil {
+		t.Fatalf("Overview: %v", err)
+	}
+	if ov.Host.Name != "书房电脑" || !ov.Host.Custom || ov.RunningCount() != 1 || ov.ETag != "e1" {
+		t.Fatalf("Overview = %+v", ov)
+	}
+	// ETag hit keeps host on the unchanged response.
+	ov2, err := c.Overview(ctx, "e1")
+	if err != nil || !ov2.Unchanged || ov2.Host.Name != "书房电脑" {
+		t.Fatalf("Overview etag = %+v err=%v", ov2, err)
+	}
+	rec, ok := c.Cookie()
+	if !ok || rec.Value != f.cookie || rec.Origin != OriginOf(f.url()) || rec.ExpiresAt == 0 {
+		t.Fatalf("Cookie = %+v ok=%v", rec, ok)
+	}
+}
+
+func TestTOTPModes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("key+totp", func(t *testing.T) {
+		f := newFakeExec(t, "key+totp", true)
+		c, _ := New(Config{BaseURL: f.url(), AuthMode: AuthKeyTOTP})
+		_, err := c.Auth(ctx, f.key, "")
+		ae, ok := AsAPIError(err)
+		if !ok || ae.Code != "totp_required" || ae.Mode != "key+totp" {
+			t.Fatalf("Auth without code = %v", err)
+		}
+		if msg := FriendlyError(err); !strings.Contains(msg, "动态密码") {
+			t.Fatalf("FriendlyError = %q", msg)
+		}
+		_, err = c.Auth(ctx, f.key, "000000")
+		ae, ok = AsAPIError(err)
+		if !ok || ae.Code != "totp_invalid" || !ae.NeedsAuth() {
+			t.Fatalf("Auth wrong code = %v", err)
+		}
+		res, err := c.Auth(ctx, f.key, f.code)
+		if err != nil || res.CookieValue != f.cookie {
+			t.Fatalf("Auth ok = %+v err=%v", res, err)
+		}
+		// Normal requests must not send the key header for a totp-bound key.
+		orig := f.srv.Config.Handler
+		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/execution/auth" && r.Header.Get(HeaderKey) != "" {
+				t.Errorf("key header sent on %s for totp-bound key", r.URL.Path)
+			}
+			orig.ServeHTTP(w, r)
+		})
+		if _, err := c.Overview(ctx, ""); err != nil {
+			t.Fatalf("Overview: %v", err)
+		}
+	})
+
+	t.Run("totp only", func(t *testing.T) {
+		f := newFakeExec(t, "totp", true)
+		c, _ := New(Config{BaseURL: f.url(), AuthMode: AuthTOTP})
+		// No cookie, no code: cannot sign in silently.
+		if _, err := c.Overview(ctx, ""); !IsNeedsAuth(err) {
+			t.Fatalf("Overview error = %v, want 401", err)
+		}
+		if _, err := c.Auth(ctx, "", f.code); err != nil {
+			t.Fatalf("Auth: %v", err)
+		}
+		if _, err := c.Overview(ctx, ""); err != nil {
+			t.Fatalf("Overview: %v", err)
+		}
+		// A new client with the persisted cookie signs in silently.
+		rec, _ := c.Cookie()
+		c2, _ := New(Config{BaseURL: f.url(), AuthMode: AuthTOTP, CookieValue: rec.Value, CookieExpires: rec.Expires(), CookieOrigin: rec.Origin})
+		if _, err := c2.Overview(ctx, ""); err != nil {
+			t.Fatalf("Overview with persisted cookie: %v", err)
+		}
+	})
+}
+
+func TestTokenRotationReauthenticates(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeExec(t, "key", true)
+	c, _ := New(Config{BaseURL: f.url(), AuthMode: AuthKey, Key: f.key})
+	if _, err := c.Overview(ctx, ""); err != nil {
+		t.Fatalf("first Overview: %v", err)
+	}
+	// Simulate the execution service restarting: new per-process token.
+	f.mu.Lock()
+	f.token = "token-after-restart"
+	f.mu.Unlock()
+	if _, err := c.Overview(ctx, ""); err != nil {
+		t.Fatalf("Overview after token rotation: %v", err)
+	}
+	// Same for a totp-bound machine using its cookie session only.
+	f2 := newFakeExec(t, "totp", true)
+	c2, _ := New(Config{BaseURL: f2.url(), AuthMode: AuthTOTP})
+	if _, err := c2.Auth(ctx, "", f2.code); err != nil {
+		t.Fatal(err)
+	}
+	f2.mu.Lock()
+	f2.token = "token-after-restart"
+	f2.mu.Unlock()
+	if _, err := c2.Overview(ctx, ""); err != nil {
+		t.Fatalf("totp Overview after token rotation: %v", err)
+	}
+}
+
+func TestRevokedCredentialsNeedAuth(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeExec(t, "key", true)
+	c, _ := New(Config{BaseURL: f.url(), AuthMode: AuthKey, Key: f.key})
+	if _, err := c.Overview(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Key rotated and cookie no longer accepted.
+	f.mu.Lock()
+	f.key = "k-rotated"
+	f.cookie = "ek_new.hmac"
+	f.mu.Unlock()
+	_, err := c.Overview(ctx, "")
+	if !IsNeedsAuth(err) {
+		t.Fatalf("Overview after revoke error = %v, want 401", err)
+	}
+	if msg := FriendlyError(err); !strings.Contains(msg, "连接密钥") {
+		t.Fatalf("FriendlyError = %q", msg)
+	}
+}
+
+func TestErrorClassification(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(421)
+			_, _ = w.Write([]byte("misdirected request"))
+		case "/api/execution/auth":
+			writeJSON(w, 200, map[string]any{"ok": true, "token": "t", "accessRequired": false})
+		case "/api/execution/overview":
+			w.Header().Set("Retry-After", "30")
+			writeJSON(w, 429, map[string]any{"ok": false, "error": "尝试过于频繁，请稍后再试"})
+		default:
+			writeJSON(w, 503, map[string]any{"ok": false, "error": "读取访问控制配置失败，请稍后重试"})
+		}
+	}))
+	defer srv.Close()
+	c, _ := New(Config{BaseURL: srv.URL, AuthMode: AuthKey})
+	err := c.Healthz(ctx)
+	ae, ok := AsAPIError(err)
+	if !ok || ae.Status != 421 {
+		t.Fatalf("Healthz err = %v", err)
+	}
+	if msg := FriendlyError(err); !strings.Contains(msg, "地址未被服务端允许") {
+		t.Fatalf("FriendlyError(421) = %q", msg)
+	}
+	_, err = c.Overview(ctx, "")
+	ae, ok = AsAPIError(err)
+	if !ok || ae.Status != 429 || ae.RetryAfter != 30 || !IsRateLimited(err) {
+		t.Fatalf("Overview 429 = %#v err=%v", ae, err)
+	}
+	if msg := FriendlyError(err); !strings.Contains(msg, "30 秒") {
+		t.Fatalf("FriendlyError(429) = %q", msg)
+	}
+	_, err = c.Live(ctx, "c1", "")
+	ae, ok = AsAPIError(err)
+	if !ok || ae.Status != 503 {
+		t.Fatalf("Live 503 = %#v err=%v", ae, err)
+	}
+}
+
+func TestLiveWaiting(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeExec(t, "key", true)
+	c, _ := New(Config{BaseURL: f.url(), AuthMode: AuthKey, Key: f.key})
+	live, err := c.Live(ctx, "c1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !live.Waiting() || len(live.Interactions) != 1 || live.Live.State != "waiting" {
+		t.Fatalf("Live = %+v", live)
+	}
+}
+
+func TestUnchangedOverviewKeepsData(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeExec(t, "key", true)
+	c, _ := New(Config{BaseURL: f.url(), AuthMode: AuthKey, Key: f.key})
+	ov, err := c.Overview(ctx, "")
+	if err != nil || len(ov.Active) != 1 {
+		t.Fatalf("Overview = %+v err=%v", ov, err)
+	}
+	ov2, err := c.Overview(ctx, ov.ETag)
+	if err != nil || !ov2.Unchanged || len(ov2.Active) != 0 {
+		t.Fatalf("Unchanged overview should be empty: %+v err=%v", ov2, err)
+	}
+}
+
+func TestCookieRecordExpiry(t *testing.T) {
+	now := time.Now()
+	if (CookieRecord{}).Expired(now) != true {
+		t.Fatal("empty cookie must be expired")
+	}
+	future := CookieRecord{Value: "v", ExpiresAt: now.Add(time.Hour).UnixMilli()}
+	if future.Expired(now) {
+		t.Fatal("future cookie should not be expired")
+	}
+	past := CookieRecord{Value: "v", ExpiresAt: now.Add(-time.Hour).UnixMilli()}
+	if !past.Expired(now) {
+		t.Fatal("past cookie should be expired")
+	}
+	var err error
+	_, err = New(Config{BaseURL: "not a url"})
+	if err == nil {
+		t.Fatal("expected invalid URL error")
+	}
+	_ = errors.Is(err, context.Canceled)
+}

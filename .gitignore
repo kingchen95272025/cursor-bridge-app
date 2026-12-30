@@ -8,6 +8,9 @@
 *.so
 *.syso
 
+# 本地测试数据（隔离执行服务 home、隧道日志等）
+/test/tmp/
+
 # Go
 *.exe
 *.test

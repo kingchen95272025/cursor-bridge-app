@@ -1,0 +1,370 @@
+package app
+
+import (
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
+)
+
+// view builds the root window: a top bar, the current tab (machines or
+// settings) and a bottom bar, plus the confirmation modals. While a machine
+// page is open it renders that page instead.
+func (a *App) view(c *ui.Context) {
+	a.mu.Lock()
+	mp := a.machineView
+	a.mu.Unlock()
+	if mp != nil {
+		a.machinePageView(c, mp)
+		return
+	}
+	title := "机器"
+	if a.tab == 1 {
+		title = "设置"
+	}
+	ui.Column(c).Fill().Children(func() {
+		mobile.TopBar(c, mobile.TopBarOptions{Title: title})
+		ui.Box(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			if a.tab == 0 {
+				a.machinesView(c)
+			} else {
+				a.settingsView(c)
+			}
+		})
+		mobile.BottomBar(c, &a.tab,
+			mobile.BarButton{Label: "机器", Icon: strokeIcon(machinesIcon)},
+			mobile.BarButton{Label: "设置", Icon: strokeIcon(settingsIcon)},
+		)
+	})
+	a.deleteModal(c)
+	a.clearModal(c)
+}
+
+func strokeIcon(draw func(p *ui.Path, r ui.Rect)) func(p *ui.Painter, r ui.Rect, color ui.Color) {
+	return func(p *ui.Painter, r ui.Rect, color ui.Color) {
+		var l ui.Path
+		draw(&l, r)
+		p.StrokePath(&l, 2, color)
+	}
+}
+
+func machinesIcon(p *ui.Path, r ui.Rect) {
+	p.MoveTo(r.X+4, r.Y+6).LineTo(r.X+20, r.Y+6)
+	p.MoveTo(r.X+4, r.Y+12).LineTo(r.X+20, r.Y+12)
+	p.MoveTo(r.X+4, r.Y+18).LineTo(r.X+20, r.Y+18)
+}
+
+func settingsIcon(p *ui.Path, r ui.Rect) {
+	p.MoveTo(r.X+4, r.Y+7).LineTo(r.X+20, r.Y+7)
+	p.MoveTo(r.X+4, r.Y+17).LineTo(r.X+20, r.Y+17)
+	p.Circle(r.X+9, r.Y+7, 2.5)
+	p.Circle(r.X+15, r.Y+17, 2.5)
+}
+
+func plusIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+	var l ui.Path
+	l.MoveTo(r.X+r.W/2, r.Y+4)
+	l.LineTo(r.X+r.W/2, r.Y+r.H-4)
+	l.MoveTo(r.X+4, r.Y+r.H/2)
+	l.LineTo(r.X+r.W-4, r.Y+r.H/2)
+	p.StrokePath(&l, 2.5, color)
+}
+
+func (a *App) bannerState() (flash, startupErr string, refreshing bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	flash = a.flashText
+	if flash != "" && !a.flashUntil.IsZero() && time.Now().After(a.flashUntil) {
+		flash = ""
+	}
+	return flash, a.startupErr, a.refreshing
+}
+
+func (a *App) machinesView(c *ui.Context) {
+	t := c.Theme()
+	items := a.snapshotMachines()
+	flash, startupErr, refreshing := a.bannerState()
+
+	ui.Column(c).Fill().Children(func() {
+		if startupErr != "" {
+			ui.Text(c, "机器列表加载失败："+startupErr).FontSize(12).TextColor(t.Danger).Padding(8, 16)
+		}
+		if flash != "" {
+			ui.Text(c, flash).FontSize(12).TextColor(t.Success).Padding(8, 16)
+		}
+		if refreshing && len(items) > 0 {
+			ui.Text(c, "正在刷新状态…").FontSize(12).TextColor(t.TextMuted).Padding(4, 16)
+		}
+		ui.Box(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			if len(items) == 0 {
+				ui.Column(c).Fill().Center().Gap(12).Padding(24).Children(func() {
+					ui.Text(c, "还没有机器").FontSize(20).Bold()
+					ui.Text(c, "点右下角「+」扫描电脑控制台「手机扫码访问」二维码，或手动输入远程控制地址（HTTPS）。").FontSize(13).TextColor(t.TextMuted).TextAlign(ui.Center)
+					if ui.PrimaryButton(c, "添加机器").Clicked() {
+						a.openEditor("")
+					}
+				})
+			} else {
+				list := ui.Scroll(c).Fill()
+				if list.PullToRefresh(&a.refresh) {
+					a.startRefresh(true)
+				}
+				list.Children(func() {
+					ui.Column(c).Padding(8, 0, 96, 0).Children(func() {
+						for _, it := range items {
+							a.machineRow(c, it)
+						}
+						ui.Text(c, "下拉刷新状态 · 向左滑动机器可编辑或删除").FontSize(12).TextColor(t.TextMuted).Padding(12, 16)
+					})
+				})
+			}
+			fab := mobile.FloatingButton(c, "添加机器", plusIcon).Absolute().Bottom(20).Right(20)
+			if fab.Clicked() {
+				a.openEditor("")
+			}
+		})
+	})
+}
+
+func (a *App) machineRow(c *ui.Context, it machineItem) {
+	t := c.Theme()
+	id := it.Machine.ID
+	status := it.Status
+	label := statusText(status)
+	color := statusColor(t, status)
+	title := it.Machine.DisplayName()
+	subtitle := rowSubtitle(it)
+
+	content := func() {
+		row := mobile.ListRow(c, mobile.RowOptions{
+			Title:    title,
+			Subtitle: subtitle,
+			Trailing: func() {
+				ui.Column(c).AlignItems(ui.End).Gap(2).Children(func() {
+					ui.Text(c, label).FontSize(12).TextColor(color)
+					if it.Waiting > 0 {
+						ui.Textf(c, "%d 个等待输入", it.Waiting).FontSize(11).TextColor(t.Warning)
+					} else if it.Active > 0 {
+						ui.Textf(c, "%d 个运行中", it.Active).FontSize(11).TextColor(t.Accent)
+					}
+				})
+			},
+			Disclosure: true,
+		})
+		if row.Clicked() {
+			a.openMachine(id)
+		}
+	}
+	mobile.SwipeRow(c.Key(id), nil, mobile.SwipeOptions{
+		Trailing: []mobile.SwipeAction{
+			{Label: "编辑", OnTap: func() { a.openEditor(id) }},
+			{Label: "删除", Destructive: true, OnTap: func() { a.askDelete(id) }},
+		},
+	}, content)
+	ui.Divider(c)
+}
+
+func (a *App) askDelete(id string) {
+	a.mu.Lock()
+	repo := a.repo
+	a.mu.Unlock()
+	if repo == nil {
+		return
+	}
+	m, ok := repo.Get(id)
+	if !ok {
+		return
+	}
+	a.deleteID = id
+	a.deleteLabel = m.DisplayName()
+	a.confirmDelete = true
+}
+
+func (a *App) deleteModal(c *ui.Context) {
+	t := c.Theme()
+	ui.Modal(c, &a.confirmDelete, func() {
+		name := a.deleteLabel
+		ui.Text(c, "删除机器").FontSize(18).Bold()
+		ui.Textf(c, "确定删除「%s」吗？保存的连接密钥与 Cookie 也会一并删除。", name).TextColor(t.TextMuted)
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			if ui.Button(c, "取消").Clicked() {
+				a.confirmDelete = false
+			}
+			if ui.PrimaryButton(c, "删除").Clicked() {
+				id := a.deleteID
+				a.confirmDelete = false
+				a.removeMachine(id)
+			}
+		})
+	})
+}
+
+func (a *App) removeMachine(id string) {
+	a.mu.Lock()
+	repo := a.repo
+	home := a.home
+	a.mu.Unlock()
+	if repo == nil {
+		return
+	}
+	m, ok := repo.Get(id)
+	if !ok {
+		return
+	}
+	if err := repo.Remove(id); err != nil {
+		a.flash("删除失败：" + err.Error())
+		return
+	}
+	clearWebViewCookie(m.BaseURL)
+	a.dropRuntime(id)
+	a.flash("已删除「" + m.DisplayName() + "」")
+	if home != nil {
+		home.Update(func() {})
+	}
+}
+
+func (a *App) settingsView(c *ui.Context) {
+	t := c.Theme()
+	ui.Scroll(c).Fill().Children(func() {
+		ui.Column(c).Padding(8, 0, 24, 0).Gap(16).Children(func() {
+			mobile.Section(c, "机器", func() {
+				if mobile.ListRow(c.Key("refresh"), mobile.RowOptions{
+					Title:    "刷新全部状态",
+					Subtitle: "检查每台机器是否在线，并显示运行中 / 等待输入数量",
+				}).Clicked() {
+					a.startRefresh(true)
+					a.flash("正在刷新机器状态…")
+				}
+				if mobile.ListRow(c.Key("clear"), mobile.RowOptions{
+					Title:    "清除全部已保存凭据",
+					Subtitle: "删除所有机器的连接密钥与 Cookie，保留机器列表",
+				}).Clicked() {
+					a.confirmClear = true
+				}
+			})
+			mobile.Section(c, "关于", func() {
+				mobile.ListRow(c.Key("about"), mobile.RowOptions{
+					Title:    "Cursor Bridge",
+					Subtitle: "版本 " + mygo.App.Version() + " · 远程控制 Android 客户端",
+				})
+			})
+			ui.Column(c).PaddingX(16).Gap(6).Children(func() {
+				for _, line := range []string{
+					"· 远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",
+					"· 手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
+					"· 会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到机器列表。",
+					"· 当前版本只做前台状态刷新与提醒；App 退到后台后状态不会实时更新。",
+					"· 连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
+				} {
+					ui.Text(c, line).FontSize(12).TextColor(t.TextMuted)
+				}
+			})
+		})
+	})
+}
+
+func (a *App) clearModal(c *ui.Context) {
+	t := c.Theme()
+	ui.Modal(c, &a.confirmClear, func() {
+		ui.Text(c, "清除全部凭据").FontSize(18).Bold()
+		ui.Text(c, "将删除所有机器的连接密钥与 Cookie，机器需要重新验证后才能使用。").TextColor(t.TextMuted)
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			if ui.Button(c, "取消").Clicked() {
+				a.confirmClear = false
+			}
+			if ui.PrimaryButton(c, "清除").Clicked() {
+				a.confirmClear = false
+				a.clearAllCredentials()
+			}
+		})
+	})
+}
+
+func (a *App) clearAllCredentials() {
+	a.mu.Lock()
+	repo := a.repo
+	home := a.home
+	a.mu.Unlock()
+	if repo == nil {
+		return
+	}
+	if err := repo.ClearAllCredentials(); err != nil {
+		a.flash("清除失败：" + err.Error())
+		return
+	}
+	machines := repo.List()
+	a.mu.Lock()
+	for _, m := range machines {
+		if rt := a.runtimes[m.ID]; rt != nil {
+			if rt.client != nil {
+				rt.client.ClearSession()
+				rt.client.SetKey("")
+			}
+			rt.status = profiles.StatusNeedsAuth
+			rt.lastErr = "已清除保存的凭据"
+			rt.active = 0
+			rt.waiting = 0
+			rt.etag = ""
+			rt.liveETag = map[string]string{}
+			rt.liveWait = map[string]bool{}
+		}
+	}
+	a.mu.Unlock()
+	for _, m := range machines {
+		clearWebViewCookie(m.BaseURL)
+	}
+	a.flash("已清除全部保存的凭据")
+	if home != nil {
+		home.Update(func() {})
+	}
+}
+
+func rowSubtitle(it machineItem) string {
+	m := it.Machine
+	if it.LastError != "" && it.Status != profiles.StatusOnline {
+		return it.LastError
+	}
+	parts := make([]string, 0, 2)
+	if s := m.SecondaryName(); s != "" {
+		parts = append(parts, s)
+	}
+	if h := bridgeclient.HostNameOf(m.BaseURL); h != "" && h != m.DisplayName() {
+		parts = append(parts, h)
+	}
+	if len(parts) == 0 {
+		return m.BaseURL
+	}
+	return strings.Join(parts, " · ")
+}
+
+func statusText(s string) string {
+	switch s {
+	case profiles.StatusOnline:
+		return "在线"
+	case profiles.StatusNeedsAuth:
+		return "需验证"
+	case profiles.StatusRateLimited:
+		return "限流中"
+	case profiles.StatusOffline:
+		return "离线"
+	default:
+		return "未知"
+	}
+}
+
+func statusColor(t *ui.Theme, s string) ui.Color {
+	switch s {
+	case profiles.StatusOnline:
+		return t.Success
+	case profiles.StatusNeedsAuth, profiles.StatusRateLimited:
+		return t.Warning
+	case profiles.StatusOffline:
+		return t.Danger
+	default:
+		return t.TextMuted
+	}
+}

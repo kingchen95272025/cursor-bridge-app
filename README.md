@@ -4,24 +4,43 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 
 - **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各机器现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
 - **应用**：`Cursor Bridge`（包名 `com.cursorbridge.app`），minSdk 26，发布仅 arm64-v8a，Release 仅支持 HTTPS 地址。
-- **状态**：方案定稿，关键决策已确认（2026-12-31，见 [docs/design.md](docs/design.md) §13），待实施（Phase 0 Spike 未开始）。
-- **方案文档**：[docs/design.md](docs/design.md)
+- **状态**：Phase 1 MVP 已实现并构建 APK（2026-12-31）；待真机 E2E（见 [docs/testing.md](docs/testing.md)）。
+- **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15）
+- **测试指南**：[docs/testing.md](docs/testing.md)
 
 ## 关联仓库
 
 - 服务端（执行服务 / 远程控制网页）：`../magpie-agent-cursor-bridge-enhanced`（`control/execution-server.js`，默认端口 3590）
 - Mygo 框架：<https://github.com/egoist/mygo>
 
-## 开发环境（规划）
+## 开发环境（已在本机就绪）
 
-- Go 1.27.3+
-- Mygo CLI 与 Android 工具链：Android Studio（SDK + NDK）、JDK 17+、adb / 模拟器
-- 一台 Android 真机（Phase 0 Spike 必需）
+- Go 1.27.5（`D:\Tools\go`）
+- Mygo CLI 0.11.1（`go install github.com/egoist/mygo/cmd/mygo@latest`，go.mod 以 `tool` 固定）
+- Android SDK（`D:\Android\Sdk`）：platform-tools 37.0.3、platforms;android-36、build-tools;36.0.0、ndk;29.0.14206865
+- JDK 17（`JAVA_HOME=C:\Program Files\Java\jdk-17`）
 
-常用命令（实施阶段）：
+常用命令：
 
 ```sh
-mygo doctor
-mygo dev -platform android
-mygo build -platform android
+export PATH="/d/Tools/bin:/d/Tools/go/bin:/d/Android/Sdk/platform-tools:$PATH"
+export GOPATH='D:\Tools\gopath' ANDROID_HOME='D:\Android\Sdk' ANDROID_SDK_ROOT='D:\Android\Sdk' JAVA_HOME='C:\Program Files\Java\jdk-17'
+go test ./...
+go tool mygo build -platform android/arm64   # -> build/android/cursor-bridge-0.1.0.apk / .aab
+adb install -r build/android/cursor-bridge-0.1.0.apk
 ```
+
+## 已实现（Phase 1 MVP）
+
+- **机器管理**：机器列表（在线/需验证/限流/离线、运行中/等待输入数、下拉刷新、左滑编辑/删除、空态、提示条）、添加/编辑（HTTPS-only on Android、`/healthz` + 登录 + `Overview` 验证、连接密钥/仅动态密码/密钥+动态密码三种模式、二维码扫码 `plugins/camera`、旧 `#k=` 链接兼容）、删除确认、清除全部凭据。
+- **机器页**：根窗口内嵌入式 WebView 加载 `base_url/?shell=1` + 顶部细原生栏（‹ 列表 / 机器名 / 刷新）；Cookie 预置免登录与页面登录后回读同步；权限仅对本机 origin 放行麦克风/相机；下载默认保存；导航限制本机 origin；拒绝 `window.open`。
+- **返回行为**：`OverlayShortcut(KeyBack/Escape)` → 页面 `CanGoBack` 时 `Page.GoBack()`（关弹窗/回页内列表），否则回机器列表（配合网页 `?shell=1` 去掉首页守卫）。
+- **状态监控**：启动/回前台/15s 定时/手动刷新，并发 4、ETag、`Live` 等待输入统计（最多 2 个运行中会话）、429 退避、错误分类与中文提示。
+- **安全**：连接密钥/Cookie 存系统安全存储（Android Keystore）；密码/密钥不写日志；错误信息脱敏。
+- **测试**：`bridgeclient` / `profiles` / `app` 单元测试 + 无头 UI 测试；真实桥接与隔离执行服务（HTTPS 隧道）协议探测通过。
+
+## 尚未完成（后续阶段）
+
+- 真机 E2E（等待 USB 连接设备，见 [docs/testing.md](docs/testing.md)）。
+- 后台通知 / 推送（Phase 2：前台服务保活或 FCM 待选型）；SSE 客户端（当前 Overview + Live 轮询）。
+- 可选服务端改动 `host.instanceId`；`?shell=1` 需在桥接仓库单独提交/发布。
