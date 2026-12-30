@@ -1,0 +1,21 @@
+# 构建产物
+/dist/
+/bin/
+/build/
+/.mygo/
+*.apk
+*.aab
+*.so
+*.syso
+
+# Go
+*.exe
+*.test
+*.out
+/vendor/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

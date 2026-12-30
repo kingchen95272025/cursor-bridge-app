@@ -1,0 +1,865 @@
+# Cursor Bridge Android 客户端（方案 A）设计方案
+
+| 项 | 内容 |
+|---|---|
+| 文档版本 | v1.0（2026-12-31） |
+| 状态 | 方案定稿，关键决策已确认（2026-12-31，见 §13），待实施（Phase 0 Spike 未开始） |
+| 目标仓库 | `cursor-bridge-app`（与 `magpie-agent-cursor-bridge-enhanced` 同级的新 Git 仓库） |
+| 依赖服务端 | `magpie-agent-cursor-bridge-enhanced` ≥ 0.3.77（执行服务 `control/execution-server.js`，默认端口 3590） |
+| 方案 | **方案 A**：Mygo Go 原生壳 + WebView 直接加载各机器现有的远程控制网页（网页端保留、服务端 MVP 零改动） |
+
+---
+
+## 0. 摘要
+
+- 远程控制网页端（`execution.html` / `execution-ui.js` / `execution.css`，由 `control/execution-server.js` 托管）**原样保留**。
+- 新建 Android App（`cursor-bridge-app`，Mygo 实现）：**Go 原生壳**负责多机管理、扫码添加、凭据、状态与通知；每台机器进入后用一个 **WebView 窗口直接加载该机器的执行服务地址**，会话列表 / 详情 / 发消息 / 停止 / AskQuestion / 附件 / 语音 / git 等全部沿用现有网页，功能自动对齐。
+- **一个 App 连接多台电脑**：每台电脑是一个独立 profile（地址 + 认证方式 + 凭据 + 自己的 Cookie jar / token / 状态机），壳层聚合展示各机状态。
+- 语言：App 业务与原生 UI 用 **Go**；Kotlin 仅用于 Mygo 自动生成的 Android 宿主与（必要时的）插件/原生模块；网页端仍是 JS/HTML/CSS；服务端仍是 Node.js。
+- 已确认决策（详见 §13）：应用名 / 包名 `Cursor Bridge / com.cursorbridge.app`；Release 仅支持 HTTPS（局域网 http 仅开发调试）；页面做 `?shell=1` 壳模式解决返回冲突（服务端网页脚本小改）；MVP 只做前台通知；接受仅动态密码设备重新输入动态码；minSdk 26、发布仅 arm64-v8a；代码分层兼顾未来 iOS 与桌面端。
+- 后续可选服务端小改动（非 MVP、与网页端兼容）：`host.instanceId`（稳定机器身份）、FCM 推送注册与事件上报。
+
+---
+
+## 1. 背景与目标
+
+### 1.1 背景
+
+- 当前项目已提供「手机 / 浏览器远程控制（Beta）」：
+  - 执行服务 `control/execution-server.js`（默认 `0.0.0.0:3590`）托管远程控制网页，并暴露 `/api/execution/*` 接口；
+  - 鉴权：连接密钥（`X-MagpieBridge-Key`）/ TOTP 动态密码 / Cookie 会话 + 每进程页面令牌；
+  - 公网：Cloudflare 快速隧道（地址重启即变）或固定域名（Token / 本地 `config.yml`）；局域网：`http://<局域网IP>:3590`；
+  - 链接与二维码是**纯地址**（0.3.41 起不含密钥），页面显示登录遮罩由用户输入连接密钥 / 动态码。
+- 本机控制台 `control/server.js` 仅监听 `127.0.0.1:3580`（Host/Origin 校验 + 每次启动随机口令），**不对外**，安卓端不接它。
+
+### 1.2 目标
+
+1. 保留现有远程控制网页端与服务端协议，不改网页 UI、不改执行服务数据流。
+2. 用 Mygo 写一个 Android App，与远程控制网页端接**同一套**执行服务 API：
+   - 一个 App 管理并连接**多台电脑**的桥接执行服务；
+   - 每台机器在 Release 下支持 HTTPS 连接地址：固定域名 `https://<domain>`、Cloudflare 快速隧道 `https://<rand>.trycloudflare.com`、外部自建反代（`executionRemoteUrl`）；局域网 `http://IP:3590` 仅作为开发调试地址，不作为 Release 支持承诺（见 §7.6）；
+   - 支持三种登录方式：连接密钥 / 动态密码（仅 TOTP）/ 连接密钥 + 动态密码；
+   - 进入某台机器后复用现有网页完成全部会话操作；
+   - 壳层展示每台机器在线状态 / 运行中 / 等待用户输入（AskQuestion / 审批）等概要信息。
+3. 凭据安全：密钥与 Cookie 存 Mygo Secrets（Android Keystore 加密存储），不落明文、不进日志。
+4. 支持离线/重启恢复：profile 持久化；App 被系统回收后重开仍在。
+
+### 1.3 非目标（本期不做）
+
+- 不做 3580 本机控制台的远程化 / 手机管理（启停服务、密钥管理、隧道管理等仍只在 PC 本机控制台操作）。
+- 不在原生壳里重写会话列表 / 详情 / 输入 / 附件 / 语音 / git 等界面（由 WebView 复用网页，见 §1.4）。
+- 不改执行服务的数据接口与鉴权模型（除已确认的页面 `?shell=1` 壳模式小改外，MVP 零服务端改动；其它可选改动见 §12）。
+- 不支持 Release 下的局域网明文 `http://` 地址（仅开发调试；见 §7.6）。
+- 不做多用户 / 机器共享 / 云端账号体系。
+- 本期只交付 Android，不做 iOS / 桌面端的发布与验证；但代码按可兼顾 iOS 与桌面端分层（`bridgeclient` 纯 Go、平台能力抽象），后续用同一份 Mygo 代码适配（见 §8）。
+
+### 1.4 方案选型：为什么是方案 A
+
+| 方案 | 做法 | 结论 |
+|---|---|---|
+| **A（选定）** | Mygo Go 原生壳 + WebView 直接加载各机执行服务页面 | 功能 100% 对齐网页端（21k 行 `execution-ui.js` 不重写）；服务端零改动；多机壳层体验可控；风险集中在 WebView 宿主行为（见 §7.8，可 Spike 验证） |
+| B | 纯原生 Mygo UI（Go `ui` 包）重写会话页 | 工作量大（移动端会话/附件/语音/git/文件预览等）、与网页端持续漂移；仅适合后续按需把「机器列表 / 通知」等做成原生（方案 A 的壳层就是这个思路） |
+| C | 把 `execution.html/css/js` 打包进 App 本地前端，跨域调执行服务 | ❌ 不可行：执行服务无 CORS，且严格校验 `Origin`（原生 WebView 页面的 origin 是 `mygo://localhost` / `https://mygo.localhost` 之类，会被 403），需要改服务端放行并引入 CORS，破坏现有安全模型 |
+
+方案 A 内部的分层原则：
+
+- **壳层原生（Go）**：机器列表 / 添加（扫码、手填）/ 编辑 / 删除 / 认证 / 状态 / 通知 / 设置。
+- **会话层 WebView（现有网页）**：登录遮罩（兜底）、会话列表与详情、消息与队列、AskQuestion/审批、附件、语音、工作区/git/文件预览、偏好同步、主题、退出。
+
+---
+
+## 2. 总体架构
+
+### 2.1 架构图
+
+```text
+┌──────────────────────────── Android 手机 ────────────────────────────┐
+│  cursor-bridge-app（Mygo，Go 为主）                                    │
+│                                                                        │
+│  ┌─ 原生壳 UI（Go ui / ui/mobile）────────────────────────────────┐   │
+│  │  机器列表（状态/角标）· 添加机器（扫码/手填）· 编辑 · 设置 · 关于 │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│  ┌─ profiles 存储 ────────────────────────────────────────────────┐   │
+│  │  SQLite/preferences：非敏感字段（id、label、base_url、auth_mode、│   │
+│  │  host 缓存、last_seen、排序…）                                   │   │
+│  │  Mygo Secrets（Android Keystore）：key、bridge_exec_session Cookie│   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│  ┌─ bridgeclient（纯 Go 包）──────────────────────────────────────┐   │
+│  │  auth（key/totp/key+totp）→ token + Cookie jar                  │   │
+│  │  overview / state（ETag）· SSE stream · 错误分类（401/403/421/429）│   │
+│  └───────────────┬─────────────────────────────────────────────────┘   │
+│                  │ HTTP / SSE（Host 自动带；无 Origin）                 │
+│  ┌─ monitor / notify（Phase 2）──────────────────────────────────┐   │
+│  │  多机轮询 · waiting 检测 · 本地通知 / 前台服务 / FCM（可选）      │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│  ┌─ WebView 宿主（每台机器一个 Web 窗口）──────────────────────────┐   │
+│  │  LoadURL(base_url) → 加载该机器执行服务自己的网页                 │   │
+│  │  SetPermissionHandler（麦克风）· OnWillDownload · OnWillNavigate │   │
+│  │  SetWindowOpenHandler · Cookie 预置（mygo.Cookies.Set，可选）     │   │
+│  └───────────────┬─────────────────────────────────────────────────┘   │
+│                  │ 同源 HTTP/SSE（页面内 fetch，带 cookie + token）     │
+└──────────────────┼─────────────────────────────────────────────────────┘
+                   │ 局域网 http / 固定域名 https / 快速隧道 https
+                   ▼
+┌──────────────────────────── 每台 PC ──────────────────────────────────┐
+│  control/execution-server.js（0.0.0.0:3590，监管器托管）               │
+│   ├─ 静态网页：/ · /execution.html · /execution-ui.js · /execution.css │
+│   ├─ /api/execution/*：auth · state · overview · trace · stream(SSE)   │
+│   │                     message · interrupt · interactions/respond ·   │
+│   │                     attachments · sessions · settings · git · voice│
+│   ├─ 守卫：Host 白名单 → Origin →（required 时 Cookie / key）→ token    │
+│   │         → 限流（401/429）                                          │
+│   └─ 只读 bridge.db + 经 Cursor Agent Host daemon 下发控制动作          │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+### 2.2 组件职责
+
+| 组件 | 语言 | 职责 |
+|---|---|---|
+| 原生壳 UI | Go（Mygo `ui` / `ui/mobile`） | 机器列表与状态、添加/编辑/删除机器、扫码、设置、通知入口 |
+| `internal/profiles` | Go | profile 模型、SQLite/preferences 持久化、Secrets 封装 |
+| `internal/bridgeclient` | 纯 Go | 执行服务 HTTP/SSE 客户端：鉴权、token/Cookie 管理、ETag 轮询、错误分类 |
+| `internal/host` | Go（Mygo） | 窗口与 WebView 宿主装配、宿主回调、Cookie 预置、返回处理 |
+| `internal/monitor` / `notify` | Go（+ 插件） | 多机状态轮询、waiting 检测、通知（Phase 2） |
+| WebView 窗口 | 现有网页（JS/HTML/CSS） | 某台机器的全部会话操作（登录兜底、列表、详情、发消息、停止、回答提问、附件、语音等） |
+| 执行服务（不改） | Node.js | 数据读取（只读 `bridge.db`）、控制动作、鉴权、网页托管、隧道 |
+
+### 2.3 关键设计决定
+
+1. **WebView 直接加载服务端页面**，不打包网页、不跨域：页面与 API 同源，CSP `connect-src 'self'`、Cookie、SSE、Service Worker（安全上下文下）都按浏览器原样工作。
+2. **壳层用 Go 直连执行服务**（不是从 WebView 里抠状态）：原生客户端不发 `Origin`，服务端跳过 Origin 校验；`Host` 由 URL 自动生成，符合白名单；鉴权链用 Go `net/http` + `cookiejar` 完整复刻。
+3. **壳层与页面共享同一份凭据**：壳层登录成功后把 `bridge_exec_session` Cookie 存 Secrets，并（可选）预置进 WebView Cookie 存储，页面打开即免登录；页面本身仍保留登录遮罩作为兜底。
+4. **每台机器一个 profile**：互不共享 Cookie / token；token 是每服务进程的（重启即失效），Cookie 30 天（换密钥 / 绑定 TOTP 变化 / 禁用 / 删除后下一请求失效）。
+5. **快隧道换址 = 用户重配对**：保存的 `base_url` 失效后壳层给出「更新地址 / 重新扫码」；Cookie 属于旧 origin 需重新登录。
+6. **MVP 只做前台通知**：与网页端现状对齐（应用在前台时提醒）；后台通知（前台服务保活 / 服务端 FCM）在 Phase 2 按 §5.6 再选型。
+7. **敏感数据只在 Secrets**：连接密钥、Cookie 存 Android Keystore 加密存储；SQLite/preferences 只放非敏感字段；日志脱敏。
+8. **返回行为用 `?shell=1` 壳模式**：WebView 加载 `base_url/?shell=1`；网页在该参数下跳过首页返回守卫与首页滑动退出，系统返回在首页直接交还壳层；默认（不带参数）行为不变（见 §7.4、§12.2）。
+9. **Release 仅 HTTPS**：添加机器在 Release 构建只接受 `https://` 地址（固定域名 / 快速隧道 / 外部入口）；`http://` 局域网地址仅 Debug 构建允许（见 §7.6）。
+10. **面向未来平台分层**：`internal/bridgeclient` 与 `internal/profiles` 不依赖 Mygo/Android；WebView、权限、Secrets、通知等平台能力收敛到接口后面，便于后续 Mygo iOS / 桌面端实现（见 §8）。
+
+---
+
+## 3. 服务端接口速查（对接契约）
+
+> 依据当前仓库实现：`control/execution-server.js`（5204 行）、`control/execution.js`、`control/execution-uploads.js`、`lib/bridge-settings.js`、`docs/remote-control-design.md`。行号以当前版本（0.3.77 / 引擎 0.2.75）为准。
+
+### 3.1 连接地址与 Host / Origin
+
+- **基址**：执行服务根路径（无子路径），默认端口 `3590`（控制台可改 `executionPort`）：
+  - 局域网：`http://<局域网IP>:3590/`（同网段；Host 为该网卡 IP）；
+  - 固定域名：`https://<hostname>/`（Cloudflare 命名隧道，需控制台开启隧道并 `armed`）；
+  - 快速隧道：`https://<random>.trycloudflare.com/`（重启换地址）；
+  - 其它自建隧道/反代：控制台「外部入口」`executionRemoteUrl`（仅 `https://`，需 `armed`）。
+- **Host 白名单**（`execution-server.js:149-188, 218-226`）：
+  - 本地：`localhost` / `127.0.0.1` / `::1`、本机非内部网卡 IP（含 Tailscale 等虚拟网卡；排除 `169.254.*`、`fe80:*`）、`os.hostname()`（含 `.local` 互推）、显式 bind 地址；**必须带 `:<ownPort>`**；
+  - 远程：仅 `armed` 且 `executionRemoteUrl` 为合法 https 时，放行其域名（端口 443 可省略端口）；其它公网域名 → **421** `misdirected request`。
+  - 含义：App 里填的地址必须是上述之一（IP / 主机名 / 已配置的远程域名），自定义 hosts 域名会 421。
+- **Origin**（`execution-server.js:228-244, 3346-3349`）：
+  - 无 `Origin`（原生 Go 客户端）→ **跳过**（仍需 token + 密钥/Cookie）；
+  - 有 `Origin`：必须精确匹配本地 `http://<白名单主机>:<ownPort>` 或远程 `https://<remote>` origin；`Origin: null` 拒绝（403）。
+  - WebView 加载页面后是页面自己的同源请求，天然合法。
+- **`GET /healthz`**（免鉴权，Host 校验后）：非回环只返回 `{ok:true}`；可用于壳层探测「地址是否可达」（不代表鉴权通过）。
+
+### 3.2 鉴权与会话
+
+- 请求头常量（`execution-server.js:86-88`）：
+  - `X-MagpieBridge-Key: <连接密钥>`
+  - `X-MagpieBridge-Token: <每进程页面令牌>`
+  - Cookie：`bridge_exec_session`（`HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`，远程 HTTPS 时加 `Secure`）
+- **`POST /api/execution/auth`**（`execution-server.js:3423-3521`）：
+  - 请求：可选 `X-MagpieBridge-Key` 头 + JSON body `{totp?: "<6 位动态码或恢复码>"}`（body 上限 4096 字节）。
+  - `executionAccessRequired=false`（未启用访问控制）：直接 200 `{ok:true, token, accessRequired:false}`，无需密钥。
+  - 已带有效 Cookie（且无 key 头）：200 `{ok:true, token, accessRequired:true}`，不重发 Cookie。
+  - `key` 模式（`authMode=key`）且 key 头有效：200 + `Set-Cookie` + `{ok:true, token, accessRequired:true}`。
+  - `key+totp` / `totp` 模式：key 头有效但缺 `totp` → 401 `{code:'totp_required', mode}`；动态码正确 → 200 + `Set-Cookie`；错误 → 401 `{code:'totp_invalid'}`。
+  - 无 key 头、body 带 `totp`（「仅动态密码」模式）：只匹配已启用且 `authMode=totp` 的设备；命中 → 200 + `Set-Cookie`；没有此类设备 → 401 `{code:'totp_not_configured'}`；未命中 → 401 `{code:'totp_invalid'}`。
+  - 缺失/无效 → 401 `{code:'access_key_required'}`。
+  - 失败限流：同来源 60 秒内 ≥10 次 → 429 `{ok:false, error:'尝试过于频繁，请稍后再试'}` + `Retry-After: 30`；错误尝试有约 100ms 延迟；全局限流 200 次。
+  - `totp_unavailable`（503）：TOTP 存储损坏/未绑定，fail-closed。
+  - `Set-Cookie` 值格式 `<keyId>.<hmac>`，HMAC 绑定连接密钥 + TOTP fingerprint；壳层**不需要解析**，原样保存即可。
+- **其它 `/api/*` 守卫顺序**（`execution-server.js:3402-3546`）：
+  1. Host → 2. Origin →（`required=true` 时）3. 有效 Cookie **或** 有效 key 头（仅 `authMode=key` 的 key 可直接授权；`totp` / `key+totp` 必须换到已验证的 Cookie）→ 4. `X-MagpieBridge-Token`（不匹配 403 `{ok:false, error:'控制口令无效'}`）→ 5. 路由。
+  - 401 文案统一 `{ok:false, error:'需要连接密钥'}` / `{code:'access_key_required'}`，不区分原因。
+  - 配置文件损坏 → 全部 `/api/*` 503 fail-closed。
+- **`POST /api/execution/auth/logout`**：`Set-Cookie` 置 `Max-Age=0` 让会话 Cookie 过期；不要求有效会话。
+- **令牌（token）是每服务进程的**：执行服务重启后旧 token 变 403（`控制口令无效`），需重新 `POST /api/execution/auth`（有有效 Cookie 或 key 即可静默换新 token；否则重新输密钥/动态码）。
+- **撤销语义**：禁用 / 删除 / 轮换连接密钥、绑定/重绑/解绑 TOTP 后，旧 Cookie 在**下一个请求**即失效（401），无缓存窗口。
+
+### 3.3 壳层使用的只读接口（`bridgeclient` MVP 范围）
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/execution/overview?etag=<etag>` | 概览：`{ok, etag, now, mode, settingsVersion, host, exists, selected, projects[], active[]}`；`projects[].sessions[]` 含 `id/title/running/updatedAt` 等摘要；`active` = 运行中的会话（带 `projectKey/projectName`）。`etag` 命中返回 `{ok:true, unchanged:true, etag, now, mode, settingsVersion, host}`。**不含** `trace`/`interactions`。 |
+| `GET /api/execution/state?conversation=<id>&etag=<etag>` | 完整状态：上表字段 + `trace` + `interactions[]`（当前会话待回答的 AskQuestion / 审批，含子代理冒泡）+ `queue`；ETag 语义同上；`host` 在 `unchanged` 响应里也会带回（主机改名可及时感知）。 |
+| `GET /api/execution/stream?conversation=<id>`（SSE） | 实时流：首事件 `hello` 含 `{ok, conversationId, exists, pending, traceRevision, live, interactions, queue, mode, settingsVersion, host, now}`，后续增量事件；需头部鉴权（页面用 fetch stream，不用 EventSource）。限制（`execution-server.js:2177-2179, 2998-3003`）：单连接最长 12h；每 principal/客户端 6 条、全局 64 条，超限 429 `{code:'too_many_streams'}` + `Retry-After: 10`。**网页端自己会开，壳层 MVP 不主动开**（仅 Phase 2 通知需要时对当前关注会话开 1 条）。 |
+| `GET /api/execution/live?conversation=<id>&etag=<etag>` | **壳层首选的轻量判定接口**（不读 trace）：`{ok, etag, now, mode, settingsVersion, host, conversationId, exists, pending, traceRevision, live, interactions, queue}`；`etag` 命中返回 `{ok:true, unchanged:true, etag, now, mode, settingsVersion, host, conversationId, traceRevision}`；`conversation` 省略时服务端取 `overview.selected`。`live.state ∈ {idle, model, tool, waiting}`；`interactions[]` 为当前会话待回答项。 |
+| `GET /api/execution/trace?conversation=<id>&etag=` | 详细 trace（带 `live` / `steps` / 窗口分页），壳层 MVP 不直接使用。 |
+| `GET /api/execution/options` | 选项（模型/模式等），壳层不用。 |
+| `GET /api/execution/settings` · `PUT /api/execution/settings` | 跨设备 UI 偏好（`{key, value}` 单项写）；壳层一般不改，网页端自己读写。 |
+
+`host` 对象（`lib/bridge-settings.js:177-181`）：`{name, system, custom}` —— `name` 为自定义主机名或系统主机名，`system` 为系统主机名，`custom` 表示是否自定义。用于多机列表显示与改名感知；**当前没有稳定机器 ID**（见 §4.2）。
+
+### 3.4 网页端使用的写/其它接口（WebView 直接调用，壳层不代理）
+
+- 会话：`POST /api/execution/sessions/new`、`/sessions/title`、`/sessions/delete`、`/sessions/fork`；`GET /api/execution/sessions`。
+- 消息：`POST /api/execution/message`、`/message/edit`、`/interrupt`、`/interactions/respond`、`/queue/edit|cancel|send-now|reorder`。
+- 附件：`POST /api/execution/attachments?kind=image|file&name=...&width=&height=`（**raw body**，非 multipart；图片 ≤8MB、文件 ≤50MB，`execution-uploads.js:36-37`）；`GET/DELETE /api/execution/attachments/<24hex>`；`GET /api/execution/message-image`。
+- 文件/工作区/git：`/api/execution/file`、`/workspace-files`、`/workspace/tree`、`/git/*`。
+- 语音：`/api/execution/voice/status`、`/voice/stt`、`/voice/stt/start|audio|stop`、`/voice/call/*`、`/voice/call/events`（SSE）。
+- 其它：`/api/execution/settings/migrate`。
+
+> 这些接口全部由现有网页在同源下调用，方案 A 不需要壳层重新实现；壳层也**不代理**它们。
+
+### 3.5 错误码与限流速查
+
+| 状态 | 含义 | App 处理 |
+|---|---|---|
+| 421 | Host 不在白名单（地址不对 / 远程未 armed / 自定义域名） | 提示地址无效或远程访问未开启；引导检查地址 / 重新扫码 |
+| 403 | Origin 拒绝（原生不会出现）或 token 失效（`控制口令无效`） | 自动重新 auth 一次（有 Cookie/key 可静默）；仍失败转登录 |
+| 401 | 需要连接密钥 / Cookie 失效 / TOTP 相关（`code`） | 提示输入密钥或动态码；`totp_required` 切到动态码输入；`totp_*` 按 code 提示 |
+| 429 | 登录失败过多 / 流数量超限 | 按 `Retry-After` 退避；不要自动重试登录 |
+| 503 | 访问控制配置损坏 / TOTP 不可用（fail-closed） | 提示到 PC 本机控制台检查 |
+| 网络错误 | 不可达（服务未开、隧道换址、IP 变化） | 标记离线；提供编辑地址 / 重新扫码 |
+
+### 3.6 与网页端的边界
+
+- 网页端 = 同源完整客户端（登录遮罩、轮询 1.2s、SSE、写操作、语音、git、文件预览、设置同步）。
+- 壳层 = 自己的一份轻量客户端（overview/state/stream 只读 + auth），**不解析页面 DOM、不注入脚本**（远程页面在 Mygo 里是 untrusted page，没有 Go 绑定，也不应依赖注入）。
+- 共享的只有：服务端 API、`bridge_exec_session` Cookie（壳 ↔ WebView 可选互通）、显示的机器名 `host`。
+
+---
+
+## 4. 多机模型
+
+### 4.1 本机数据模型
+
+SQLite（或 Mygo `preferences`，MVP 用 preferences 足够；Phase 2 状态历史再上 SQLite）：
+
+```text
+machine
+  id            TEXT PK     // App 生成的 UUID（稳定身份，不依赖地址）
+  label         TEXT        // 用户给这台机器起的名字（可空；空时显示 host.name/system）
+  base_url      TEXT        // 规范化后的根地址：http://ip:port 或 https://host[:port]（无尾路径）
+  auth_mode     TEXT        // 'key' | 'totp' | 'key+totp'
+  host_name     TEXT        // 最近一次 state/overview 返回的 host.name
+  host_system   TEXT        // host.system
+  host_custom   INTEGER     // host.custom
+  last_seen_at  INTEGER     // 最近一次成功请求时间
+  last_status   TEXT        // 'online' | 'needs_auth' | 'offline' | 'rate_limited' | 'unknown'
+  last_error    TEXT        // 最近错误（脱敏、无密钥）
+  sort_order    INTEGER
+  created_at    INTEGER
+  updated_at    INTEGER
+```
+
+Mygo Secrets（Android Keystore 加密存储，按 `machine.<id>.*` 命名）：
+
+| 键 | 内容 |
+|---|---|
+| `machine.<id>.key` | 连接密钥（`key` / `key+totp` 模式） |
+| `machine.<id>.cookie` | 原始 `bridge_exec_session` 值 + 过期时间 + 绑定的 origin（`totp` 模式没有 key，靠 Cookie 静默续期） |
+
+约束：SQLite/preferences **不放**密钥与 Cookie；日志/错误/导出**不打印**密钥与 Cookie。
+
+### 4.2 机器身份
+
+- 服务端没有稳定机器 ID；`host` 只有 `{name, system, custom}`（可重复、可改名）。
+- App 用本地生成的 UUID 做机器主键；`host` 仅用于显示与「主机改名了」提示。
+- 建议后续在执行服务加持久化 `instanceId`（见 §12.1），换地址后 App 仍能认出同一台机器；MVP 不依赖。
+
+### 4.3 认证凭据与 Cookie
+
+- **连接密钥**：控制台「① 连接密钥」生成/展示（自动 32 字符 base64url；手填 16–64 位 `[A-Za-z0-9_-]`）。链接/二维码不含密钥（0.3.41+），需用户输入或粘贴。
+- **TOTP**：控制台为密钥绑定动态密码后，可选 `仅连接密钥 / 仅动态密码 / 连接密钥 + 动态密码`。App 不持有 TOTP secret（服务端不回显），`totp` / `key+totp` 登录时由用户输入 6 位码或一次恢复码。**已确认**：仅动态密码设备的 Cookie 过期（30 天）或服务端重新绑定后，接受要求用户重新输入动态码/恢复码（不改服务端凭据模型）。
+- **Cookie**：登录成功响应 `Set-Cookie` 拿到 `bridge_exec_session`（30 天）。App 保存原始值 + 过期时间 + origin；后续 `auth`/请求自动带上（Go `cookiejar` 或手动 `Cookie` 头）；`totp` 模式在没有有效 Cookie 时必须重新输入动态码。
+- **换机/删除机器**：清 Secrets 中的 key/cookie、清该 origin 的 WebView Cookie（`mygo.Cookies.Delete` / `Clear`，注意 Android 上 `Clear` 只清 Cookie，按 URL 过滤）。
+
+### 4.4 地址变化与重配对
+
+| 场景 | 表现 | App 处理 |
+|---|---|---|
+| 局域网 IP 变化 / 换 Wi-Fi | 连接超时或 421 | 提示编辑地址；保留 profile 与凭据（Cookie 仍可能有效，因为同一 origin 才有效；IP 变了 origin 变了 → Cookie 无效需重新登录，key 模式重新 auth 即可） |
+| 快速隧道重启换域名 | 旧地址 404/530 或超时；新 origin 下旧 Cookie 无效 | 提示「快速隧道地址已变化」；支持编辑地址 / 重新扫码；提示重新登录（key 模式输入 key 即可） |
+| 固定域名 | 地址不变，Cookie 保留 | 无需处理 |
+| 服务端重启（同 origin） | 旧 token 403 | 壳层自动用 Cookie/key 重新 `auth` 换 token（静默） |
+| 密钥轮换 / 禁用 / 删除 / TOTP 重绑 | 下一请求 401 | 标记 `needs_auth`，提示重新输入密钥/动态码 |
+
+UI 建议：机器卡片在「上次可用地址」与「最近错误」之间显示状态；对快速隧道地址标注「地址可能已变化」。
+
+---
+
+## 5. 原生壳（Go / Mygo）
+
+### 5.1 页面与导航
+
+- 首页：**机器列表**（原生 `ui`/`ui/mobile`：`ListRow`、`SwipeRow`、`FloatingButton`、下拉刷新、`Drawer`/`TopBar` 等）。
+- 添加机器：原生表单（`Sheet` / 页面）+ 相机扫码（`plugins/camera`）。
+- 机器页：`Window.Push` 一个 **WebView 窗口**加载 `base_url`；返回回首页（返回行为见 §7.4）。
+- 设置：原生页面（通知开关、保活、凭据清理、关于/版本、日志导出）。
+- 可选：`mygo.NewTabs` 底部导航（机器 / 设置）；`mygo.PresentSheet` 做添加机器/编辑表单。
+
+### 5.2 添加机器流程
+
+```text
+用户点「添加机器」
+  ├─ 扫码：camera 插件 OnCode / ReadCodes 得到文本 → 必须是 http/https URL（二维码通常=控制台纯地址）
+  └─ 手填：地址（http(s)://host[:port]，自动去尾斜杠）
+        │
+        ▼
+  规范化 + 校验 URL（无用户名密码/根路径；端口默认 80/443 或显式）
+      Release：仅接受 https://；Debug：允许 http://（局域网调试）
+        │
+        ▼
+  GET /healthz（确认可达 + Host 白名单通过：能区分 421 / 网络错误）
+        │
+        ▼
+  选择认证方式：
+    key      → 输入连接密钥
+    totp     → 输入 6 位动态码/恢复码
+    key+totp → 连接密钥 + 动态码
+        │
+        ▼
+  POST /api/execution/auth（带 X-MagpieBridge-Key 和/或 {totp}）
+    成功 → 得到 token + Set-Cookie(bridge_exec_session)
+           → 存 Secrets（key/cookie）
+           → 拉一次 /api/execution/overview?etag= 确认鉴权 + 取 host{name,system,custom}
+           → 保存 profile → 可立即进入机器页面
+    失败 → 401/403/429/503/421 分类提示（不落盘）
+```
+
+- 动态码自动识别：若 key 模式提交后返回 `totp_required`（用户其实选错模式）→ 按返回的 `mode` 切到 `totp` / `key+totp` 表单并保留已填 key。
+- 认证方式以服务端返回的 `mode` 与用户选择为准；App 可在编辑页允许修改认证方式并重新验证。
+- **不在 UI/日志/崩溃报告里输出 key 或 cookie**。
+
+### 5.3 机器列表与状态
+
+每张卡片显示：
+
+- 名称：`label`（用户自定义）→ 否则 `host.name` → 否则 URL host；
+- 副标题：`host.system`（与 name 不同时）、base_url、连接方式标签（局域网 / 公网 / 隧道）；
+- 状态：在线 / 离线 / 需重新验证（`needs_auth`）/ 限流（`rate_limited`）/ 未知；`activeCount`（运行中会话数）/ `waitingCount`（等待用户输入数，Phase 2）；
+- 认证方式标签（密钥 / 动态密码 / 密钥+动态密码）；
+- 操作：点击进入（WebView）、编辑（地址/名称/认证方式）、删除（确认后清 Secrets + WebView Cookie）、刷新。
+
+刷新策略（前台首页）：
+
+- 进入首页 / 回前台立即刷新一次；前台停留时每 10–15s 错峰刷新（避免 N 台 × 1.2s）；
+- 每台机器：`GET /api/execution/overview?etag=<上次>`（返回 `unchanged` 则零解析成本）；
+- 任何机器 429 → 该机退避；网络失败 → `offline`；401 → `needs_auth`；403 先自动重登一次；
+- 加载中/错误空态与「重试」按钮。
+
+### 5.4 设置
+
+- 通知：总开关、是否允许后台保活（Phase 2）、每机独立开关（可选）；
+- 凭据：清除某台机器的保存凭据（key/cookie）/ 全部清除；
+- 关于：版本、服务端兼容说明、开源/第三方说明、日志查看（脱敏）；
+- 可选：默认主屏（机器列表 / 上次会话）、主题跟随系统。
+
+### 5.5 状态检测算法（壳层「谁在等你」）
+
+- `overview.active` 只给出 `running=true` 的会话；**不区分**「模型正在跑」与「等你回答 AskQuestion/审批」。
+- 精确判定首选 `GET /api/execution/live?conversation=<id>&etag=<etag>`（不读 trace，见 §3.3；`conversation` 省略时服务端取 `overview.selected`）：
+  - `interactions.length > 0` → 等待用户回答（AskQuestion / exec_approval，含子代理冒泡）；
+  - `live.state ∈ {model, tool, waiting, idle}`（`waiting` = 等待客户端响应）。
+- 完整 `state`（含 `trace`）只在需要详情时用；壳层多机状态轮询用 `overview` + `live` 即可。
+- Phase 2 的轮询策略草案：
+  - 每台机器：`overview`（15s 或更长）→ 若 `active` 非空，最多对最近 1–2 个 active 会话查 `live?conversation=<id>&etag=`（`interactions` 与 `live.state` 都在响应里）；
+  - 只对「当前正在看的机器」或用户已打开过的会话开 SSE（每机最多 1 条）；
+  - 全部按机器做并发上限、ETag、退避（429/网络）；
+  - 状态变化（出现/消失的 interactionId、running 计数变化、host 名变化）写入内存状态，不落敏感信息。
+
+### 5.6 通知
+
+**已确认：MVP / Phase 1 只做前台通知**（应用在前台时展示页内提示/角标，与网页端现状一致）；**不做后台通知**。后台通知方案在 Phase 2 按实际需要再评估选型：
+
+| 方案 | 做法 | 优缺点 |
+|---|---|---|
+| 前台通知（MVP） | 壳层前台轮询发现等待/运行变化 → 应用内提示、卡片角标 | 简单；App 在前台才有效（与网页现状一致） |
+| 前台服务保活（Phase 2 候选） | 常驻 `dataSync`/自定 service + 常驻通知；Go 轮询/SSE 多机；触发本地通知 | 无需改服务端；耗电；OEM 杀后台需用户白名单；Mygo 可用 `Power.KeepRunning`（短时）或自定义插件 service（长期） |
+| FCM 推送（Phase 2 候选） | App 用 `plugins/push` 注册 FCM token；执行服务新增 token 注册与「waiting/新 interaction」事件推送 | 最可靠、省电；需 Firebase 项目 + **服务端改动**（见 §12.3）；多机=每台 PC 各自持有/上报 token |
+
+`plugins/background`（WorkManager，最小 15 分钟周期、Android 约 10 分钟运行窗口）只能作为兜底定时拉取，不适合实时提醒。
+
+---
+
+## 6. `bridgeclient` 包设计（纯 Go）
+
+### 6.1 职责与 API 草案
+
+```go
+package bridgeclient
+
+type AuthMode string // "key" | "totp" | "key+totp"
+
+type Machine struct {
+    ID        string
+    BaseURL   string // 规范化根地址
+    AuthMode  AuthMode
+    // 凭据不入结构体日志；由调用方注入
+}
+
+type AuthResult struct {
+    Token           string
+    AccessRequired  bool
+    CookieValue     string    // 从 Set-Cookie 解析的 bridge_exec_session
+    CookieExpires   time.Time
+}
+
+type Host struct {
+    Name   string `json:"name"`
+    System string `json:"system"`
+    Custom bool   `json:"custom"`
+}
+
+type SessionSummary struct {
+    ID        string `json:"id"`
+    Title     string `json:"title"`
+    Running   bool   `json:"running"`
+    UpdatedAt int64  `json:"updatedAt"`
+    // 其它字段按需保留 raw JSON
+}
+
+type Overview struct {
+    ETag         string
+    Unchanged    bool
+    Host         Host
+    Mode         string
+    Exists       bool
+    Selected     string
+    Projects     []Project `json:"projects"`
+    Active       []SessionSummary `json:"active"`
+    SettingsVer  int64
+}
+
+type State struct {
+    Overview
+    Interactions []Interaction `json:"interactions"`
+    Queue        json.RawMessage `json:"queue"`
+    Trace        json.RawMessage `json:"trace"`
+    // Live 可从 trace 或 /live 取
+}
+
+type Interaction struct {
+    InteractionID string `json:"interactionId"`
+    Kind          string `json:"kind"` // ask_question / exec_approval ...
+    ToolCallID    string `json:"toolCallId,omitempty"`
+    // 其它透传字段
+}
+
+type Client struct { /* baseURL, http.Client+cookiejar, token, auth mutex, ... */ }
+
+func New(m Machine, creds Credentials) *Client
+func (c *Client) Healthz(ctx context.Context) error
+func (c *Client) Auth(ctx context.Context, key, totp string) (AuthResult, error)
+func (c *Client) Logout(ctx context.Context) error
+func (c *Client) Overview(ctx context.Context, etag string) (Overview, error)
+func (c *Client) State(ctx context.Context, conversation, etag string) (State, error)
+func (c *Client) Live(ctx context.Context, conversation string) (Live, error)
+func (c *Client) Stream(ctx context.Context, conversation string, fn func(Event) error) error
+func (c *Client) Do(ctx context.Context, method, path string, body any) (json.RawMessage, error) // 自动注入 token / 403 自动重登一次
+```
+
+要点：
+
+- `http.Client` 超时：普通请求 10–15s；SSE 不设总超时（用 context + 心跳/读超时，如 60s 无事件重连）；`Transport` 保持默认（Go 自带根证书，公网 https 正常）。
+- **不发 `Origin`**；`Host` 由 `net/http` 自动按 URL 生成；不要设置自定义 `Host`。
+- 每个 profile 独立 `cookiejar.New`（或手动 Cookie 头）；Cookie 持久化到 Secrets（原始值 + 过期 + origin），启动时回填。
+- `Auth` 串行化（同 profile 同一时刻只允许一个 auth 请求），避免 429；成功后更新内存 token 与 Cookie。
+- 响应兼容性：未知字段忽略；`unchanged: true` 时保留上次解析结果；`host` 每次响应都更新。
+- 不以任何形式打日志输出 `key` / `totp` / `token` / `Set-Cookie` / `Cookie`；错误信息只用状态码 + 服务端返回的脱敏 `error`/`code`。
+
+### 6.2 鉴权状态机
+
+```text
+             ┌──────────────┐
+ 无凭据/首次  │  UNAUTH      │
+ ───────────▶│              │
+             └──────┬───────┘
+                    │ Auth(key/totp) 成功 → 保存 token(+cookie)
+                    ▼
+             ┌──────────────┐     任意请求 403(控制口令无效)/401
+             │  AUTHED      │ ──────────────────────────────┐
+             │ (token 有效) │                               ▼
+             └──────┬───────┘                         ┌───────────┐
+                    │ 401(密钥/Cookie失效)             │ REAUTH    │
+                    ▼                                  │ 用 cookie │
+             ┌──────────────┐                          │ 或 key 重试│
+             │ NEEDS_AUTH   │◀── 重试仍失败 ────────────┤ (一次)    │
+             │ 需用户输入    │                          └───────────┘
+             └──────────────┘
+```
+
+- 服务端重启后首个 403：自动 `Auth`（无 key 头、带 Cookie；有 key 也可带）→ 成功则重放原请求一次；失败标记 `NEEDS_AUTH`。
+- 429：记录 `retryAfter`，暂停该机请求；不要自动重试 auth。
+- 403 自动重登只做一次，避免死循环；`required=false` 时 auth 也返回 token（无需密钥）。
+
+### 6.3 SSE 与 ETag
+
+- 网页端自己维护页面的轮询/SSE；壳层 MVP 只在 overview/state 上做 ETag 轮询，不发 SSE 请求（避免占用每条 6 条的流配额）。
+- Phase 2 若壳层使用 SSE：按 `event:` / `data:` / 空行解析；每个事件带有 `seq`（增量顺序）；断线按指数退避重连；收到 401/403 走 REAUTH；`hello` 携带完整快照（`interactions` / `queue` / `live` / `host`），可用于对齐状态；`streamLifeMs` 12h 到期服务端会结束流并发 `auth` 错误事件，需要重连。
+- 流配额：每 principal/客户端 6 条；**一个 App 对同一台机器的壳层 SSE 最多 1 条**（当前关注的会话），其余用 ETag 轮询。
+
+### 6.4 错误模型与重试
+
+```go
+type APIError struct {
+    Status     int
+    Code       string // 服务端 code 字段（access_key_required / totp_required / totp_invalid / totp_unavailable / totp_not_configured / too_many_streams ...）
+    Message    string // 服务端中文 error
+    RetryAfter int    // 秒，429 用
+}
+```
+
+- 网络错误：区分超时 / DNS / 连接拒绝 / TLS；展示为「无法连接」并可重试。
+- 421：不重试 → 引导检查地址（或远程访问未开启）。
+- 401/403：按 §6.2；TOTP 相关 code 映射到 UI 提示。
+- 429：尊重 `Retry-After`；该机器状态 `rate_limited`。
+- 503：`读取访问控制配置失败` → 提示到 PC 控制台检查；不自动重试循环。
+- 所有重试：指数退避 + 抖动，上限；前台手动下拉刷新可立即重试。
+
+### 6.5 测试（`bridgeclient`）
+
+- 用 `net/http/httptest` 搭建一个**行为对齐执行服务**的假服务端，覆盖：
+  - Host/Origin 校验（无 Origin 通过；带非法 Origin 403；非法 Host 421）；
+  - `required=false` / `key` / `totp` / `key+totp` 四种登录路径与 `Set-Cookie`；
+  - 403 token 失效 → 自动重登一次；401 Cookie 失效 → NEEDS_AUTH；
+  - 429 + `Retry-After`；503 fail-closed；
+  - ETag `unchanged`，且 `host` 在 unchanged 响应里更新；
+  - 状态码 401/403/421/429 的错误分类；
+  - SSE 解析（`hello` + 增量 + 重连）；
+  - 凭据/日志脱敏断言（错误字符串不含 key/cookie）。
+- 真实执行服务集成测试：用临时 `CURSOR_BRIDGE_HOME` 启动 `control/execution-server.js`（参考服务端 `test/execution.test.js` 的启动方式），验证与当前版本一致。
+
+---
+
+## 7. WebView 宿主设计（Mygo Android）
+
+### 7.1 加载与信任边界
+
+- 用 `win.Page().LoadURL(base_url)` 加载远程页面；在 Mygo 中它属于 **untrusted page**：
+  - 不能调用 Go 方法（也不需要）；
+  - 默认没有任何权限（麦克风/摄像头/定位/通知需 `SetPermissionHandler` 授权）；
+  - 默认不下载任何东西（需 `OnWillDownload`）；
+  - 默认不弹新窗口/不外开浏览器（需 `SetWindowOpenHandler`）；
+  - 跨 origin 导航需要 `OnWillNavigate` 放行（默认不允许离开本 origin）。
+- 每台机器一个 WebView 窗口；页面与执行服务同源，所以页面自身所有 API 请求（相对路径）正常工作。
+- 页面加载前可先做一次壳层健康检查（`/healthz`）并显示加载/错误态；加载失败提供「重试 / 编辑地址 / 返回」。
+
+### 7.2 预置 Cookie 免登录（可选增强）
+
+- 壳层 `Auth` 成功后拿到 `bridge_exec_session`，存入 Secrets。
+- 进入机器页前，用 `mygo.Cookies.Set(mygo.Cookie{Name:"bridge_exec_session", Value, Domain: host, Path:"/", HTTPOnly:true, Secure: isHTTPS, Expires: ...})` 写入 WebView Cookie 存储（Mygo 的 `Cookies` API 支持 `Set/List/Delete/Clear` 与这些字段）。
+  - 页面启动时自己会 `POST /api/execution/auth`（浏览器自动带 Cookie）→ 200 拿到页面 token → 直接进入，不显示登录遮罩。
+  - 若预置失败/无效，页面显示自己的登录遮罩兜底（用户再输一次即可）。
+- **待 Spike 验证**：Android WebView 的 CookieManager 是否接受对 IP/域名 host 的 `Domain` 写入、`HttpOnly` Cookie 的预置与持久化、App 重启后 Cookie 是否还在。失败则退化为「每次页面登录，壳层单独存一份 cookie 用于状态轮询」。
+
+### 7.3 宿主回调
+
+| 回调 | 用途 | 备注 |
+|---|---|---|
+| `SetPermissionHandler` | 麦克风（语音输入 / 语音通话浮层，https 下） | 只对本 App 配置的机器 origin 放行；拒绝其它来源 |
+| `OnWillDownload` | 附件/文件预览「下载」 | 页面用 blob + `a.download`；WebView 对 blob 下载支持有限，MVP 可提示「请在电脑端下载」或后续实现保存到下载目录 |
+| `OnWillNavigate` | 限制导航只在当前机器 origin 内；外部链接交给系统浏览器或拒绝 | 页面内无外链，防御性配置 |
+| `SetWindowOpenHandler` | 页面没有 `window.open`；防御性配置 | 默认拒绝或交系统浏览器 |
+| `PreloadScript`（可选） | 仅在确有必要时（如壳模式标记），不要依赖注入读状态 | 对 untrusted page 慎用 |
+
+### 7.4 页面弹窗、返回键与首页守卫
+
+**已核实的页面实现（`control/execution-ui.js`）**：
+
+- 页面内弹窗/覆盖层（新建会话、消息操作、编辑消息、会话设置、显示设置、语音记录、项目组、确认、重命名、PWA 兜底、附件面板、全屏输入、图片查看器、工作区/git 面板、登录遮罩）全部是自绘 HTML/CSS 覆盖层，**没有** `alert/confirm/prompt`、没有 `window.open`、没有 `<dialog>`（`<dialog>` 仅在本机控制台 `ui.html` 中使用）。
+- 覆盖层返回栈：`trackOverlayOpen/Closed`（`execution-ui.js:3361-3426`）在移动视图下 `history.pushState` 写 `cxOverlay/cxOverlayDepth`；`popstate`（`execution-ui.js:21150`）关闭顶层覆盖层。
+- 首页守卫（`execution-ui.js:3428-3533`）：手机首页（无弹窗/侧栏关闭）额外压一条历史记录；**第一次系统返回打开网页侧栏**，第二次才离开；独立 PWA 下用 `window.close()`，否则 `history.back()`。
+- `isStandaloneDisplay()`（`execution-ui.js:13690-13698`）在普通 WebView 中为 false → `window.close()` 分支不会走。
+- 页面自有首页左右滑手势（`execution-ui.js:3437+`）会与 Android 边缘返回/预测性返回叠加。
+
+**设计决定**：
+
+1. Android 返回键必须走 Mygo WebView 的页面后退（Mygo 文档：web 窗口的 Android 返回「goes back in a page」），这样弹窗栈按页面预期逐层关闭。
+2. **已确认：做 `?shell=1` 壳模式**。从壳层机器列表进入机器页后，第一次按返回会先打开网页侧栏（不是直接回壳层列表），体验不对；约定如下：
+   - WebView 加载 `base_url/?shell=1`；页面在该参数下**跳过首页守卫历史条目与首页左右滑退出逻辑**（`armHomeGuard` / `requestHomeExit` / `handleHomeBackGesture` 相关，`execution-ui.js:3428-3545`），不再执行 `window.close()` / 首页 `history.back()`；
+   - 覆盖层返回栈（`trackOverlayOpen/Closed` + `popstate`，`execution-ui.js:3361-3426`）**保持不变**：返回先逐层关弹窗/面板；
+   - 覆盖层全部关闭且在首页时，系统返回交还壳层 → 关闭 WebView 窗口 / 回机器列表；
+   - 页面内的 URL 同步（`paneUrlFor` / `syncUrl` / `history.replaceState/pushState`）保留 `shell=1` 查询参数，避免后退/刷新后丢失壳模式；页面显隐/主题/偏好/接口请求不受影响；
+   - 不带 `shell=1` 时行为与现在完全一致（网页端/浏览器/PWA 零变化）；
+   - 该改动位于桥接仓库 `control/execution-ui.js`（+ `test/`），属已确认的服务端小改（§12.2）；App 对未包含该参数的旧版服务端自动退化（「首次返回开侧栏、再按一次回列表」），不报错。
+   - 若后续发现 Mygo 能拦截 WebView 返回，仍可作为补充手段；但不作为前置依赖。
+3. 覆盖层在 WebView 中正常渲染；键盘/安全区问题见 §7.5；页面自建的「再返回一次退出页面」提示在壳模式下不再触发。
+
+### 7.5 键盘与安全区
+
+- 页面使用 `100dvh`、`env(safe-area-inset-top/bottom)`、`window.visualViewport`（`execution-ui.js:4693, 4856-4857`；`execution.css` 多处）适配手机键盘/刘海。
+- Android WebView 需要宿主：软键盘 `adjustResize`（或等价的 IME inset 处理）+ edge-to-edge/display-cutout 配置，使 WebView 的 viewport 与 `env(safe-area-inset-*)` 正确。
+- 待验证：Mygo Android 宿主的 WebView 窗口默认行为；若键盘遮挡底部弹层/输入框，需用插件/原生模块调整 Activity 的 softInputMode 或窗口 insets。
+
+### 7.6 明文 HTTP（局域网）
+
+**已确认：Release 仅支持 HTTPS**（固定域名 / 快速隧道 / 外部入口），不为 Release 做局域网明文放行；`http://` 地址仅 Debug 构建允许，用于开发调试。
+
+- **Go 侧 `net/http`**：不受 Android「cleartext traffic」策略限制（该策略约束 Java/WebView 网络栈），Debug 构建下 `http://<LAN-IP>:3590` 的壳层请求可用。
+- **WebView 侧**：Android 9+ 默认阻止明文 HTTP；Mygo 配置只有 `android.cleartextLocalhost`（仅 `localhost/127.0.0.1/::1`），没有任意 host 的 cleartext 白名单配置。因此 Debug 构建下 WebView 加载 `http://局域网IP:3590` 也可能被拦——仅用于开发验证，不是验收项；Release 构建在添加机器时就拒绝 `http://` 地址并提示「请使用 HTTPS 地址（固定域名 / 隧道）」。
+- 后续如确有局域网明文需求，再由 Mygo 插件/native module 注入 `networkSecurityConfig` 或 `usesCleartextTraffic`（插件可带 Android 源码、manifest 条目与 Gradle 依赖），不属于本期范围。
+
+### 7.7 已核实的页面行为清单（实施依据）
+
+| 项 | 现状 | 对方案 A 的影响 |
+|---|---|---|
+| 登录遮罩 | 页内覆盖层；三模式（密钥/动态码/两者）；`#k=` 旧链接兼容并清 hash | 可直接用；壳层预置 Cookie 可跳过 |
+| 轮询 | 约 1.2s ETag 轮询；SSE 仅当前会话（fetch stream + headers） | 页面自己维护；壳层不复用页面轮询 |
+| 弹窗 | 全部自绘覆盖层；无 `alert/confirm/prompt`、无 `window.open`、无 `<dialog>` | WebView 正常渲染，无需 JS 对话框回调 |
+| 返回/弹窗关闭 | `history.pushState` 覆盖层栈 + 首页守卫 + 自建首页滑动 | 需依赖 WebView `goBack`；接受「首次返回开侧栏」或做壳模式 |
+| 文件选择 | `<input type=file>`；仅对「小米 UA + standalone」探测并弹兜底提示（`execution-ui.js:13684-13702, 13810-13826`） | Mygo WebView 若未实现文件选择回调会**静默失败**；必须 Spike 验证；不行则写插件/原生模块 |
+| 语音 | `getUserMedia` + AudioContext；`voiceSecureContext()` 要求 https 或 localhost（`execution-ui.js:6041-6049`） | 局域网 http 下语音不可用（页内会提示）；https + 麦克风权限可用 |
+| 下载 | blob + `a.download`（`execution-ui.js:14245`） | WebView 需 `OnWillDownload`，blob 支持待验证 |
+| 复制 | `navigator.clipboard` 不可用时回退 `execCommand('copy')`（`execution-ui.js:13777-13807`） | http 非安全上下文仍可用 |
+| Service Worker | 仅在 `isSecureContext` 时注册（`execution-ui.js:21177`） | 非安全上下文跳过，不影响 |
+| 退出 | `POST /auth/logout` 后 `location.reload()` | WebView 正常；壳层可清 Cookie/Secret |
+| 主题/偏好 | 服务端 `execution-ui-settings.json` 跨设备同步 | WebView 自动共享 |
+
+### 7.8 待真机验证清单（Phase 0 Spike）
+
+见 §9.1；每一项都要给出「通过 / 不通过 / 规避方案」结论，并记录机型、Android 版本、WebView 版本。
+
+---
+
+## 8. 项目结构（拟）
+
+```text
+cursor-bridge-app/
+├─ README.md
+├─ docs/
+│  └─ design.md              # 本文件
+├─ .gitignore
+├─ go.mod
+├─ main.go                   # 入口：Mygo App 装配
+├─ mygo.json                 # Mygo 工程配置（由 mygo 模板生成后填写）
+├─ internal/
+│  ├─ bridgeclient/          # 纯 Go：执行服务协议客户端（无 Mygo 依赖，可单测/复用）
+│  │  ├─ client.go
+│  │  ├─ auth.go
+│  │  ├─ state.go
+│  │  ├─ sse.go
+│  │  ├─ errors.go
+│  │  └─ *_test.go
+│  ├─ profiles/              # 机器 profile 模型、存储、Secrets 封装
+│  ├─ monitor/               # 多机状态轮询与 waiting 检测（Phase 2）
+│  ├─ notify/                # 通知后端抽象（前台 / 前台服务 / FCM）（Phase 2）
+│  ├─ host/                  # Mygo 窗口、WebView 宿主、宿主回调、Cookie 预置
+│  └─ ui/                    # 原生壳界面（机器列表、添加/编辑、设置）
+├─ plugins/                  # 仅当官方插件不足时的自写 native module / plugin（如文件选择器 / cleartext 配置）
+└─ test/                     # 集成测试辅助（如启动真实 execution-server 的脚本）
+```
+
+### Mygo 工程配置（已确认标识与版本范围；其余字段以 `mygo` 模板为准）
+
+```jsonc
+// mygo.json（示意）
+{
+  "name": "Cursor Bridge",
+  "identifier": "com.cursorbridge.app",
+  "version": "0.1.0",
+  "android": {
+    "minSdk": 26,
+    "abis": ["arm64", "amd64"],   // 发布构建用 -platform android/arm64，只保留 arm64-v8a
+    "permissions": ["CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS"],
+    "cleartextLocalhost": true
+  }
+}
+```
+
+- 应用名 `Cursor Bridge`，包名 `com.cursorbridge.app`；`minSdk 26`；**发布只保留 `arm64-v8a`**（`mygo build -platform android/arm64`，或发布时把 `android.abis` 设为 `["arm64"]`）；开发/模拟器可带 `amd64`（x86_64）。
+- 插件按需引入：`camera`（扫码）、`preferences`/`sqlite`（profile）、`permissionflow`（权限流程）、`push`（Phase 2 若选 FCM）、`background`/`backgroundaudio`（Phase 2 若选保活）。
+- 构建：`mygo doctor`、`mygo dev -platform android`、`mygo build -platform android/arm64`（APK+AAB）、`mygo publish -platform android`。
+
+### 面向未来平台（iOS / 桌面端）的分层约定
+
+本期只交付并验证 Android，但代码按「同一份 Mygo 代码可兼顾 iOS 与桌面端」组织：
+
+- `internal/bridgeclient`、`internal/profiles`（除 Secrets/存储实现）、`internal/monitor`：**纯 Go、不 import Mygo**，可单测、可跨平台复用；
+- 平台能力收敛到接口后：`WebViewHost`（加载远程页面、权限/下载/导航回调、Cookie 预置）、`SecretStore`（Android Keystore / iOS Keychain / 桌面）、`Notifier`、`QRScanner`；各平台提供实现，业务层只依赖接口；
+- UI 使用 Mygo `ui` + `ui/mobile`（桌面/平板自动走响应式），避免在业务层调用 Android-only API（如 `mygo.JavaVM`/`AndroidContext`）；
+- 不引入仅在 Android 存在的第三方库到纯 Go 包；构建与签名脚本按平台分开。
+
+---
+
+## 9. 阶段计划与验收
+
+### 9.1 Phase 0：Spike（1–3 天，真机）
+
+目标：把方案 A 的所有 Android/Mygo 未知项一次验证掉，产出结论与调整。
+
+| # | 验证项 | 通过标准 | 不通过时的应对 |
+|---|---|---|---|
+| S1 | Mygo 工程跑通 | `mygo doctor` 无阻塞项；`mygo dev -platform android` 真机启动；release `mygo build` 出 APK | 固定 Mygo 版本、修环境（SDK/NDK/JDK17） |
+| S2 | WebView 加载远程执行页（https 固定域名/隧道） | 页面完整显示；登录遮罩可输入；会话列表/详情正常；SSE/轮询正常 | 记录 Mygo/WebView 限制，必要时用 `PreloadScript`/降级 |
+| S3 | 局域网 http 加载（仅 Debug/开发记录） | 记录 Debug 与 Release 下 WebView 加载 `http://LAN-IP:3590` 的实际行为（Release 明确只支持 HTTPS，不作为阻塞项） | 文档写明支持范围；如需再做 networkSecurityConfig 插件 |
+| S4 | 弹窗、返回与键盘 | 打开/关闭新建会话、消息操作、确认等弹窗正常；返回逐层关弹窗（首页返回交还壳层用 `?shell=1` 验证）；键盘不遮挡底部弹层输入 | 壳模式参数（§12.2）/ 原生 inset 调整 |
+| S5 | 文件选择与上传 | 附件面板点「照片/拍照/文件」能调起系统选择器并上传成功 | 写 native module/plugin 桥接 `onShowFileChooser`；或原生入口替代 |
+| S6 | 麦克风与语音 | https 下 `SetPermissionHandler` 放行后语音输入可用；http 局域网页内提示不可用（符合预期） | 权限回调调整；文档说明语音需 https |
+| S7 | 下载 | 文件预览/附件下载行为明确（可保存或可接受提示） | `OnWillDownload` 实现保存到下载目录 |
+| S8 | Cookie 预置 | `mygo.Cookies.Set` 写入 `bridge_exec_session` 后，WebView 打开页面直接进入；App 重启后 Cookie 仍在（或可重新预置） | 放弃预置，页面每次输 key/动态码；壳层单独存 cookie 轮询 |
+| S9 | Go 客户端链路 | 对真实执行服务跑通 key / totp / key+totp、Overview/State ETag、403 自动重登、401 提示 | 修 bridgeclient 或确认服务端行为 |
+| S10 | 扫码与 Secrets | camera 插件扫控制台二维码得到纯地址；Secrets 存取 key/cookie | 手填地址兜底；Secrets API 调整 |
+
+产出：`docs/spike-notes.md`（验证记录与最终决定），并据此更新本方案。
+
+### 9.2 Phase 1：MVP（1–2 周）
+
+范围：
+
+- Mygo 工程骨架、`internal/profiles`、`internal/bridgeclient`（auth / overview / state / live / errors / tests）。
+- 原生壳：机器列表、添加机器（扫码/手填、三模式认证、`/healthz` 校验；Release 仅接受 `https://`）、编辑（名称/地址/认证方式）、删除（清 Secrets + WebView Cookie）、下拉刷新、状态展示（在线/离线/需验证/限流）。
+- WebView 宿主：每机一个页面窗口，加载 `base_url/?shell=1`；`SetPermissionHandler`/`OnWillDownload`/`OnWillNavigate`/`SetWindowOpenHandler`、可选 Cookie 预置、加载/错误态与重试。
+- 桥接仓库配套小改：`execution-ui.js` 支持 `?shell=1` 壳模式（+ 测试；默认行为不变，见 §12.2）。
+- 凭据持久化（Secrets）、App 重启/后台恢复（`mygo.KeepState` + profile 存储）。
+- 基础设置页（清除凭据、关于、日志脱敏）。
+- release 构建脚本（仅 arm64）与 README 运行说明。
+
+验收：
+
+1. 能添加 2 台以上机器（均为 https 地址，如固定域名 / 隧道 / 外部入口；Debug 构建可加局域网 http），各自登录方式不同（key / key+totp / totp）。
+2. 进入每台机器能完成网页端全套核心操作（看会话、发消息、停止、回答 AskQuestion、传图）；机器页首页按返回直接回机器列表（`?shell=1`），弹窗内返回先关弹窗。
+3. PC 执行服务重启后，回到 App 自动换 token 不要求重登；密钥轮换/禁用后进入 401 → 提示重登。
+4. 快速隧道换址后：卡片显示离线/地址失效提示；编辑地址后可重新登录使用。
+5. App 杀进程重开：机器列表与凭据仍在；进入页面免登录（或按降级方案输一次）。
+6. 无密钥/ Cookie 出现在日志、崩溃信息、导出文件里。
+
+### 9.3 Phase 2：多机状态与前台通知（2–4 周）
+
+- `internal/monitor`：多机错峰轮询 + waiting 检测（§5.5）；机器卡片显示运行中/等待回答数/角标。
+- 前台通知 + 应用内提示（MVP 已确认范围）；通知去重（interactionId）、点击通知打开对应机器/会话。
+- 后台通知：本阶段按实际需要再评估选型——「保持连接」前台服务（常驻通知 + 轮询/SSE，明确耗电说明）或 FCM（见 §12.3）；未确认前不实现。
+- 多机地址漂移处理：快速隧道失效提示、重新扫码/编辑地址流程、换 origin 后重登引导。
+- 认证续期体验：TOTP 重新输码引导、恢复码入口、429 冷却提示。
+
+### 9.4 Phase 3：打磨（按需）
+
+- Deep link / appLinks（配对链接）、从系统分享/剪贴板粘贴地址、导入导出（不含密钥）。
+- 可选服务端小改动落地：`instanceId`（`?shell=1` 已在 Phase 1 配套）。
+- 可选：原生会话核心页（列表/详情/发送）作为 WebView 不可用时的降级。
+- 可选：用同一份 Go 代码适配 iOS / 桌面端（见 §8 分层约定；不属于本期验收）。
+- 发布：图标/启动屏/主题、加固误触与空态、性能（启动时间、WebView 内存）、隐私说明。
+
+### 9.5 总体验收清单
+
+- [ ] 多机（≥2 台）并行管理与切换，互不串 Cookie/token。
+- [ ] 三认证模式全通过；恢复码可用；`totp_required` 自动切模式。
+- [ ] Host 421 / Origin 403 / token 403 / 401 / 429 / 503 / 网络错误均有明确 UI 文案与正确动作。
+- [ ] WebView 页面弹窗、返回（含 `?shell=1`：首页返回直接回机器列表）、键盘、文件选择、复制、下载行为符合 §7 结论。
+- [ ] Release 构建添加机器仅接受 `https://` 地址；拒绝 `http://` 并给出提示。
+- [ ] 纯 Go 包（`bridgeclient` 等）不依赖 Mygo/Android（为后续 iOS/桌面端分层验收）。
+- [ ] 无密钥/ Cookie 泄漏（日志、错误、导出、截图）。
+- [ ] Release 构建可安装；局域网 http 与 https 的最终支持范围有明确结论。
+
+---
+
+## 10. 测试计划
+
+- **单元测试（Go）**：`bridgeclient` 用 `httptest` 假服务端（§6.5）；`profiles` 的持久化与 Secrets 抽象（用内存实现）。
+- **集成测试**：临时 `CURSOR_BRIDGE_HOME` 启动真实 `control/execution-server.js`（参考 `test/execution.test.js`），覆盖 auth 模式/撤销/限流/ETag。
+- **真机矩阵**：Android 10 / 12 / 14 / 15（含 Android 16 edge-to-edge 变化）；MIUI/HyperOS + 类原生；arm64 真机；模拟器 x86_64。
+- **网络矩阵**：局域网 http（同网段）、公网 https 固定域名、快速隧道（含换址）、离线/弱网/切 Wi-Fi。
+- **手工验收**：按 §9.5 清单执行并记录；Spike 结论写入 `docs/spike-notes.md`。
+
+---
+
+## 11. 风险与对策
+
+| 风险 | 影响 | 对策 |
+|---|---|---|
+| Mygo 移动端较新、文档/API 变动 | 宿主能力不足或行为不符预期 | Phase 0 先 Spike，固定 Mygo 版本；保留插件/原生模块兜底；关注上游更新 |
+| WebView 明文 HTTP（局域网） | 局域网 http 页面在 Release 可能被拦 | 已确认 Release 仅支持 HTTPS；Debug 仅作开发记录；后续确有需求再做 networkSecurityConfig 插件 |
+| 远程 WebView 文件选择回调缺失 | 附件上传「点了没反应」 | Spike 验证；写 native module/plugin 桥接 `onShowFileChooser`；或原生附件入口 |
+| 页面首页守卫与壳层返回冲突 | 返回需按两次 / 体验不一致 | 已确认做 `?shell=1` 壳模式（§12.2，Phase 1 配套）；旧版服务端自动降级；可再叠加壳层返回拦截/顶部返回按钮 |
+| `?shell=1` 需改桥接仓库网页脚本 | App 与网页端版本需协调 | 参数向后兼容：旧版服务端自动退化；改动仅 `execution-ui.js` + 测试，默认行为不变 |
+| 键盘/安全区/预测性返回手势 | 弹窗被遮挡、误触退出 | 真机矩阵验证；宿主 insets/softInputMode 调整；必要时壳模式 |
+| Cookie 预置在 Android WebView 不可靠 | 每次进页面要登录 | 退化：页面登录兜底；壳层独立 Cookie + Secret 存储，仍可做状态轮询 |
+| 快速隧道换址 | 旧 profile 失效、Cookie 失效 | 提示重新扫码/编辑地址；建议用户用固定域名；地址变化邮件通知（PC 端已有） |
+| TOTP 设备 Cookie 过期/换绑 | 需再次输 6 位码 | `needs_auth` 状态 + 一键验证入口；支持恢复码；避免无意义自动重试触发 429 |
+| 后台通知能力弱 | 多机等待提醒不及时 | 已确认 MVP 只做前台通知（不承诺后台提醒）；Phase 2 再评估前台服务或 FCM；README/设置页说明 |
+| 网页端持续演进（21k 行 JS） | 宿主行为回归、弹窗/手势变化 | 页面复用自动获得新功能；每次桥接大版本回归 Spike 清单 S2–S7 |
+| 安全：密钥/Cookie 泄漏 | 未授权控制会话 | Secrets（Keystore）；日志脱敏；不导出凭据；仅允许配置 origin 导航；页面 untrusted 不给 Go 绑定；删除机器清 Cookie；遵循服务端 fail-closed |
+| 服务端协议变化 | 壳层轮询/登录失败 | 锁定兼容版本 ≥0.3.77；bridgeclient 宽松解析；集成测试对真实服务端 |
+
+---
+
+## 12. 服务端小改动（与网页端兼容）
+
+> 改动都在 `magpie-agent-cursor-bridge-enhanced` 仓库，需另行评估/排期；其中 §12.2 `?shell=1` 已确认并在 Phase 1 配套实现，其余为可选项。
+
+### 12.1 `host.instanceId`（稳定机器身份）
+
+- `hostIdentity()` 返回 `{name, system, custom, instanceId}`；`instanceId` 为执行服务首次启动生成并持久化在 `<config>/bridge-settings.json`（或独立文件）的 UUID。
+- 用途：App 换地址/换域名后仍能认出同一台机器（提示合并、保留用户备注）；`state`/`overview`/`stream hello` 都带上（`unchanged` 响应也带）。
+- 兼容：新增字段，旧客户端忽略。
+
+### 12.2 页面壳模式 `?shell=1`（**已确认，Phase 1 配套**）
+
+- `execution-ui.js` 在 URL 查询参数 `shell=1` 时：
+  - 跳过首页守卫条目与「首页左右滑退出页面」逻辑（不 `window.close()` / 首页 `history.back()`）；
+  - 覆盖层返回栈保持不变（返回键先逐层关闭弹窗/面板）；
+  - 覆盖层全关且在首页时，系统返回直接交还壳层（由 Mygo 关闭 WebView 窗口 / 回机器列表），不再需要「按两次」；
+  - `history.replaceState/pushState` 的 URL 同步保留 `shell=1`，刷新/后退不丢；
+  - `isStandaloneDisplay()` 逻辑不变。
+- 只影响页面脚本，不影响 API 与安全模型；网页端 / 浏览器 / PWA 默认行为不变。
+- App 侧：WebView 加载 `base_url/?shell=1`；对未包含该参数的旧版执行服务自动退化。
+
+### 12.3 FCM 推送（仅当 Phase 2 选择 FCM）
+
+- 执行服务新增：`POST /api/execution/push/register`（保存设备 FCM token，0600 文件或 SQLite；需鉴权与限流）、在 interaction 出现 / 会话等待输入 /（可选）完成时经 FCM HTTP v1 发送通知；
+- App 侧用 `plugins/push`：`Configure(Firebase{ProjectID, AppID, APIKey, SenderID})` → `Register()` 取 token → `OnMessage`/`OnOpened` 处理点击进入对应机器/会话；
+- 需要用户提供 Firebase 项目（`google-services.json` 对应参数）；多机时每台 PC 各自向自己的 token 列表发送（或由中继统一发，另行设计）。
+
+---
+
+## 13. 已确认决策与待定项
+
+### 13.1 已确认（2026-12-31）
+
+| 项 | 决定 |
+|---|---|
+| 应用名 / 包名 | `Cursor Bridge` / `com.cursorbridge.app` |
+| Release 网络 | 仅支持 HTTPS（固定域名 / 快速隧道 / 外部入口）；局域网 `http://` 仅 Debug 调试，不作为 Release 承诺 |
+| 返回键体验 | 做 `?shell=1` 壳模式：网页跳过首页守卫与首页滑动退出，系统返回在首页直接交还壳层（§7.4、§12.2，桥接仓库小改，默认行为不变） |
+| 后台通知 | MVP / Phase 1 只做前台通知；后台通知在 Phase 2 再评估（前台服务 / FCM） |
+| 仅动态密码设备 | 接受 Cookie 过期或重绑后重新输入 6 位动态码/恢复码（不改服务端凭据模型） |
+| Android 版本 / ABI | `minSdk 26`；发布包仅 `arm64-v8a`；开发/模拟器可带 `x86_64` |
+| 未来平台 | 兼顾 iOS 与桌面端：本期只交付 Android，但 `bridgeclient` 等纯 Go、平台能力抽象，后续可用同一份 Mygo 代码适配（§8） |
+| 仓库 | 方案文档作为 `cursor-bridge-app` 初始提交写入 `main` 分支 |
+
+### 13.2 待定（实施中确认）
+
+1. 应用图标 / 启动屏 / 主题色；版本号策略（建议跟随 `v0.x.y`）。
+2. 若 Phase 2 选择 FCM：Firebase 项目与 `google-services.json` 参数；服务端推送改动排期。
+3. `?shell=1` 在桥接仓库的发布版本号（App 需兼容未包含该改动的旧版服务端）。
+4. 应用内「日志导出」「关于」页的具体文案与隐私说明。
+5. 是否提供外部入口（自建反代）地址的 UI 标签/提示细节。
+
+---
+
+## 14. 参考
+
+### 服务端（`../magpie-agent-cursor-bridge-enhanced`）
+
+- `README.md`「手机远程控制（Beta）」「2.4 网页端远程控制会话原理」「2.5 远程隧道控制原理」
+- `docs/remote-control-design.md`：鉴权/密钥/TOTP/Host/Origin/隧道/二维码/接口清单/安全不变量
+- `docs/remote-control.md`：用户操作、快速隧道/固定域名、手机端使用、排障
+- `docs/remote-voice-design.md`：语音能力方案
+- `control/execution-server.js`：`84-95`（常量）、`149-244`（Host/Origin 白名单）、`2177-2179`（流限制）、`2736-2781`（流鉴权）、`2983-3045`（SSE）、`3327-3546`（守卫与 `/auth`）、`3548-3640`（附件）、`3647-3670`（overview）、`3827-3889`（live）、`3891-3983`（state/settings）、`4449+`（sessions/message/interrupt/interactions 等）
+- `control/execution.js`：`readExecutionState`（`2775-2824`）、`readExecutionOverview`（`570-590`）、`readExecutionLiveState`（`1965-2032`）、`executionEtag`（`2829-2841`）
+- `control/execution-ui.js`：`3361-3426`（覆盖层返回栈）、`3428-3533`（首页守卫/退出）、`6041-6049`（语音安全上下文）、`13684-13702`/`13730-13826`（小米 PWA 文件选择兜底）、`14245`（下载）、`13777-13807`（复制兜底）、`21150/21177`（popstate / SW）
+- `control/execution.html`：`5`（viewport）、`244-567`（各弹窗/覆盖层）
+- `control/execution-uploads.js`：`36-37`（上传大小上限）、`270+`（raw body 保存）
+
+### Mygo（<https://github.com/egoist/mygo>）
+
+- `docs/mobile/README.md`：移动端运行模型、工具链、构建/发布、生命周期、返回键、键盘/安全区、存储与 Cookie
+- `docs/mobile/interface.md`：移动端 UI/导航/手势/输入/phone widgets
+- `docs/mobile/plugins.md`：native modules、JSON 插件、Kotlin 宿主与权限
+- `docs/configuration.md`：`android.*` 配置（`cleartextLocalhost`、`abis`、`permissions` 等）
+- `docs/frontend.md`：远程页面 `LoadURL`、untrusted page、`SetPermissionHandler` / `OnWillDownload` / `SetWindowOpenHandler` / `OnWillNavigate`
+- `docs/app.md`：`mygo.Cookies`（Set/List/Delete/Clear）、Cookie 字段、Sessions
+- `plugins/camera`：CameraX + ZXing 扫码（`OnCode`、`ReadCodes`、`TakePhoto`）
+- `plugins/push`：FCM（Android）`Configure`/`Register`/`OnMessage`/`OnOpened`
+- `plugins/background`：WorkManager（Android）/ BGTaskScheduler（iOS），最小 15 分钟周期
