@@ -1,0 +1,583 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/camera"
+	"github.com/egoist/mygo/ui"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
+)
+
+var authModeLabels = []string{
+	bridgeclient.AuthKey.Label(),
+	bridgeclient.AuthTOTP.Label(),
+	bridgeclient.AuthKeyTOTP.Label(),
+}
+
+func labelForMode(m bridgeclient.AuthMode) string {
+	if m == bridgeclient.AuthTOTP {
+		return authModeLabels[1]
+	}
+	if m == bridgeclient.AuthKeyTOTP {
+		return authModeLabels[2]
+	}
+	return authModeLabels[0]
+}
+
+func modeFromLabel(s string) bridgeclient.AuthMode {
+	switch strings.TrimSpace(s) {
+	case authModeLabels[1]:
+		return bridgeclient.AuthTOTP
+	case authModeLabels[2]:
+		return bridgeclient.AuthKeyTOTP
+	default:
+		return bridgeclient.AuthKey
+	}
+}
+
+type editorInput struct {
+	editID      string
+	label       string
+	baseURL     string
+	mode        bridgeclient.AuthMode
+	key         string
+	totp        string
+	allowHTTP   bool
+	existing    profiles.Machine
+	hasExisting bool
+	existingKey string
+	existingCk  bridgeclient.CookieRecord
+	hasCookie   bool
+}
+
+type editor struct {
+	app *App
+	win *mygo.Window
+
+	closed atomic.Bool
+
+	editID string
+	label  string
+	url    string
+	modeCh string
+	key    string
+	totp   string
+
+	hasExisting bool
+	existing    profiles.Machine
+	existingKey string
+	existingCk  bridgeclient.CookieRecord
+	hasCookie   bool
+
+	busy bool
+	err  string
+	info string
+
+	scanning bool
+	cam      *camera.Camera
+	camErr   string
+}
+
+// openEditor pushes the add / edit machine window over the root window.
+func (a *App) openEditor(editID string) {
+	a.mu.Lock()
+	home := a.home
+	repo := a.repo
+	a.mu.Unlock()
+	if home == nil || repo == nil {
+		return
+	}
+	e := &editor{app: a, editID: editID, modeCh: authModeLabels[0]}
+	title := "添加机器"
+	if editID != "" {
+		m, ok := repo.Get(editID)
+		if !ok {
+			a.flash("机器不存在")
+			return
+		}
+		e.hasExisting = true
+		e.existing = m
+		e.label = m.Label
+		e.url = m.BaseURL
+		e.modeCh = labelForMode(m.AuthMode)
+		e.existingKey = repo.Key(editID)
+		if rec, ok := repo.Cookie(editID); ok {
+			e.existingCk = rec
+			e.hasCookie = true
+		}
+		title = "编辑机器"
+	}
+	e.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:   title,
+		Hidden:  true,
+		Content: ui.View(e.view),
+	})
+	e.win.OnClose(func(ev *mygo.CloseEvent) {
+		e.closed.Store(true)
+		e.stopScanNoUpdate()
+	})
+	home.Push(e.win)
+}
+
+func (e *editor) mode() bridgeclient.AuthMode { return modeFromLabel(e.modeCh) }
+
+func formField(c *ui.Context, label string, build func() ui.Element) {
+	t := c.Theme()
+	ui.Column(c).Gap(4).Children(func() {
+		ui.Text(c, label).FontSize(13).TextColor(t.TextMuted)
+		build()
+	})
+}
+
+func (e *editor) view(c *ui.Context) {
+	t := c.Theme()
+	mode := e.mode()
+	ui.Column(c).Fill().Children(func() {
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(16).Gap(14).Children(func() {
+				formField(c, "名称（可选）", func() ui.Element {
+					return ui.TextInput(c, &e.label).Placeholder("如：书房电脑").Label("名称").Autocorrect(false)
+				})
+
+				formField(c, "机器地址（HTTPS）", func() ui.Element {
+					return ui.TextInput(c, &e.url).Placeholder("https://cursor.example.com").Label("机器地址").
+						Keyboard(ui.KeyboardURL).Autocorrect(false).Capitalize(ui.CapitalizeNone).ReturnKey(ui.ReturnGo)
+				})
+				ui.Text(c, "地址来自电脑控制台「远程控制」卡片（固定域名或快速隧道）；二维码与链接不含密钥。").FontSize(12).TextColor(t.TextMuted)
+
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					if e.scanning {
+						if ui.Button(c, "取消扫码").Label("取消扫码").Clicked() {
+							e.stopScan()
+						}
+						ui.Text(c, "把电脑控制台的二维码对准相机").FontSize(12).TextColor(t.TextMuted)
+					} else {
+						if ui.Button(c, "扫码添加").Label("扫描二维码").Clicked() {
+							e.startScan()
+						}
+						ui.Text(c, "扫描控制台「手机扫码访问」二维码").FontSize(12).TextColor(t.TextMuted)
+					}
+				})
+				if e.scanning && e.cam != nil {
+					ui.Box(c).Height(240).FillWidth().Radius(12).Clip().Children(func() {
+						ui.WebView(c, e.cam).Fill()
+					})
+				}
+				if e.camErr != "" {
+					ui.Text(c, e.camErr).FontSize(12).TextColor(t.Warning)
+				}
+
+				ui.Column(c).Gap(4).Children(func() {
+					ui.Text(c, "认证方式").FontSize(13).TextColor(t.TextMuted)
+					ui.Select(c, &e.modeCh, authModeLabels).Label("认证方式")
+				})
+
+				if mode.NeedsKey() {
+					ph := "在电脑控制台「连接密钥」中复制"
+					if e.hasExisting && e.existingKey != "" {
+						ph = "留空则沿用已保存的连接密钥"
+					}
+					formField(c, "连接密钥", func() ui.Element {
+						return ui.TextInput(c, &e.key).Placeholder(ph).Label("连接密钥").
+							Autocorrect(false).Capitalize(ui.CapitalizeNone)
+					})
+				}
+				if mode.NeedsTOTP() {
+					ph := "6 位动态码，或一次性恢复码"
+					if e.hasExisting && e.hasCookie {
+						ph = "留空则沿用已保存的登录会话；需要时输入 6 位动态码"
+					}
+					formField(c, "动态密码", func() ui.Element {
+						return ui.TextInput(c, &e.totp).Placeholder(ph).Label("动态密码").
+							Autocorrect(false).Capitalize(ui.CapitalizeNone)
+					})
+					ui.Text(c, "动态码由 Authenticator App 每 30 秒生成；无法获取时可用绑定动态密码时保存的一次性恢复码。").FontSize(12).TextColor(t.TextMuted)
+				}
+				if e.hasExisting {
+					ui.Text(c, "编辑时留空的凭据会沿用已保存值；修改地址后旧会话 Cookie 失效，需要重新验证。").FontSize(12).TextColor(t.TextMuted)
+				}
+
+				if e.err != "" {
+					ui.Text(c, e.err).FontSize(13).TextColor(t.Danger)
+				}
+				if e.info != "" {
+					ui.Text(c, e.info).FontSize(12).TextColor(t.TextMuted)
+				}
+
+				ui.Row(c).Gap(10).Justify(ui.End).Children(func() {
+					if ui.Button(c, "取消").Clicked() {
+						e.close()
+					}
+					label := "验证并保存"
+					if e.hasExisting {
+						label = "保存修改"
+					}
+					if e.busy {
+						label = "正在验证…"
+					}
+					if ui.PrimaryButton(c, label).Disabled(e.busy).Clicked() {
+						e.submit()
+					}
+				})
+			})
+		})
+	})
+}
+
+// ParsePairingText extracts a machine address (and an optional legacy #k= key)
+// from a QR code or pasted text. The console's QR is a pure address; the old
+// #k= link format is accepted too.
+func ParsePairingText(text string, allowHTTP bool) (baseURL, key string, ok bool) {
+	raw := strings.TrimSpace(text)
+	if raw == "" {
+		return "", "", false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", "", false
+	}
+	if u.Fragment != "" {
+		frag := u.Fragment
+		u.Fragment = ""
+		if strings.HasPrefix(frag, "k=") {
+			key = strings.TrimSpace(strings.TrimPrefix(frag, "k="))
+		}
+	}
+	// Drop any query (for example theme=) — the machine is identified by
+	// scheme, host and port only.
+	u.RawQuery = ""
+	u.ForceQuery = false
+	norm, err := bridgeclient.NormalizeBaseURL(u.String(), allowHTTP)
+	if err != nil {
+		return "", "", false
+	}
+	return norm, key, true
+}
+
+func (e *editor) startScan() {
+	if e.scanning {
+		return
+	}
+	e.camErr = ""
+	allowHTTP := allowHTTP()
+	cam, err := camera.New(e.win, camera.Options{OnCode: func(code camera.Code) {
+		base, key, ok := ParsePairingText(code.Text, allowHTTP)
+		e.uiUpdate(func() {
+			if !ok {
+				e.camErr = "二维码内容不是有效的机器地址"
+				return
+			}
+			e.url = base
+			if key != "" {
+				e.key = key
+			}
+			e.err = ""
+			e.camErr = ""
+			e.info = "已识别二维码地址"
+			e.stopScan()
+		})
+	}})
+	if err != nil {
+		e.camErr = "无法打开相机（" + err.Error() + "）；可手动输入地址或从控制台复制链接"
+		return
+	}
+	e.cam = cam
+	e.scanning = true
+}
+
+func (e *editor) stopScan() {
+	e.scanning = false
+	if e.cam != nil {
+		cam := e.cam
+		e.cam = nil
+		cam.Destroy()
+	}
+}
+
+// stopScanNoUpdate is called from OnClose (during window close): destroy the
+// camera without touching UI state.
+func (e *editor) stopScanNoUpdate() {
+	e.scanning = false
+	if e.cam != nil {
+		cam := e.cam
+		e.cam = nil
+		cam.Destroy()
+	}
+}
+
+func (e *editor) close() {
+	e.closed.Store(true)
+	e.stopScan()
+	e.win.Close()
+}
+
+func (e *editor) submit() {
+	if e.busy {
+		return
+	}
+	if e.scanning {
+		e.stopScan()
+	}
+	e.err = ""
+	e.info = ""
+	mode := e.mode()
+	if strings.TrimSpace(e.url) == "" {
+		e.err = "请输入机器地址"
+		return
+	}
+	key := strings.TrimSpace(e.key)
+	effKey := key
+	if effKey == "" && e.hasExisting && e.existing.AuthMode.NeedsKey() {
+		effKey = e.existingKey
+	}
+	if mode.NeedsKey() && effKey == "" {
+		e.err = "请输入连接密钥"
+		return
+	}
+	totp := strings.TrimSpace(e.totp)
+	if mode.NeedsTOTP() && totp == "" {
+		// Only a reused cookie for the same origin can skip the code; if the
+		// address changed or there is no cookie, ask for it now.
+		canReuse := e.hasExisting && e.hasCookie && !e.existingCk.Expired(time.Now()) &&
+			e.existingCk.Origin == bridgeclient.OriginOf(strings.TrimSpace(e.url)) &&
+			e.existingCk.Origin == bridgeclient.OriginOf(e.existing.BaseURL)
+		if !canReuse {
+			e.err = "请输入 6 位动态密码（或恢复码）"
+			return
+		}
+	}
+	in := editorInput{
+		editID:      e.editID,
+		label:       e.label,
+		baseURL:     e.url,
+		mode:        mode,
+		key:         effKey,
+		totp:        totp,
+		allowHTTP:   allowHTTP(),
+		existing:    e.existing,
+		hasExisting: e.hasExisting,
+		existingKey: e.existingKey,
+		existingCk:  e.existingCk,
+		hasCookie:   e.hasCookie,
+	}
+	e.busy = true
+	e.info = "正在验证并保存…"
+	go e.doSubmit(in)
+}
+
+func (e *editor) uiUpdate(fn func()) {
+	if e.closed.Load() {
+		return
+	}
+	e.win.Update(func() {
+		if e.closed.Load() {
+			return
+		}
+		fn()
+	})
+}
+
+func (e *editor) failMsg(msg string) {
+	e.uiUpdate(func() {
+		e.busy = false
+		e.info = ""
+		e.err = msg
+	})
+}
+
+func (e *editor) fail(err error, mode bridgeclient.AuthMode) {
+	e.failMsg(authFailureMessage(mode, err))
+}
+
+// authFailureMessage turns a login error into a helpful Chinese message,
+// taking the chosen auth mode into account.
+func authFailureMessage(mode bridgeclient.AuthMode, err error) string {
+	var ae *bridgeclient.APIError
+	if errors.As(err, &ae) && ae.Status == 401 && ae.Code == "access_key_required" {
+		if mode == bridgeclient.AuthTOTP {
+			return "请输入 6 位动态密码（或恢复码）"
+		}
+		if mode == bridgeclient.AuthKeyTOTP {
+			return "请输入连接密钥和 6 位动态密码（或恢复码）"
+		}
+	}
+	return bridgeclient.FriendlyError(err)
+}
+
+func (e *editor) doSubmit(in editorInput) {
+	norm, err := bridgeclient.NormalizeBaseURL(in.baseURL, in.allowHTTP)
+	if err != nil {
+		e.failMsg(err.Error())
+		return
+	}
+	origin := bridgeclient.OriginOf(norm)
+	var cookieVal string
+	var cookieExp time.Time
+	var cookieOrigin string
+	if in.hasExisting && in.hasCookie && !in.existingCk.Expired(time.Now()) && in.existingCk.Origin == origin {
+		cookieVal = in.existingCk.Value
+		cookieExp = in.existingCk.Expires()
+		cookieOrigin = in.existingCk.Origin
+	}
+	if in.mode.NeedsTOTP() && in.totp == "" && cookieVal == "" {
+		e.failMsg("请输入 6 位动态密码（或恢复码）")
+		return
+	}
+	key := in.key
+	if !in.mode.NeedsKey() {
+		key = ""
+	}
+	cl, err := bridgeclient.New(bridgeclient.Config{
+		BaseURL:       norm,
+		AuthMode:      in.mode,
+		Key:           key,
+		CookieValue:   cookieVal,
+		CookieExpires: cookieExp,
+		CookieOrigin:  cookieOrigin,
+	})
+	if err != nil {
+		e.failMsg(err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	if err := cl.Healthz(ctx); err != nil {
+		e.fail(err, in.mode)
+		return
+	}
+	authKey := ""
+	switch in.mode {
+	case bridgeclient.AuthKey:
+		authKey = key
+	case bridgeclient.AuthKeyTOTP:
+		if in.totp != "" {
+			authKey = key
+		}
+		// totp == "" → cookie-only session (no key header; the server would
+		// otherwise ask for the code again).
+	case bridgeclient.AuthTOTP:
+		authKey = ""
+	}
+	if _, err := cl.Auth(ctx, authKey, in.totp); err != nil {
+		e.fail(err, in.mode)
+		return
+	}
+	ov, err := cl.Overview(ctx, "")
+	if err != nil {
+		e.fail(err, in.mode)
+		return
+	}
+	host := ov.Host
+	rec, hasCookie := cl.Cookie()
+	e.apply(in, norm, in.mode, key, host, rec, hasCookie)
+}
+
+func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, key string, host bridgeclient.Host, rec bridgeclient.CookieRecord, hasCookie bool) {
+	if e.closed.Load() {
+		return
+	}
+	e.win.Update(func() {
+		if e.closed.Load() {
+			return
+		}
+		a := e.app
+		a.mu.Lock()
+		repo := a.repo
+		a.mu.Unlock()
+		if repo == nil {
+			e.busy = false
+			e.err = "本地存储不可用"
+			return
+		}
+		now := time.Now().UnixMilli()
+		origin := bridgeclient.OriginOf(norm)
+		if hasCookie && rec.Value != "" {
+			rec.Origin = origin
+		}
+		if in.editID == "" {
+			m, err := repo.Add(profiles.Machine{
+				Label:      strings.TrimSpace(in.label),
+				BaseURL:    norm,
+				AuthMode:   mode,
+				HostName:   host.Name,
+				HostSystem: host.System,
+				HostCustom: host.Custom,
+				LastSeenAt: now,
+				LastStatus: profiles.StatusOnline,
+			})
+			if err != nil {
+				e.busy = false
+				e.info = ""
+				e.err = "保存失败：" + err.Error()
+				return
+			}
+			if mode.NeedsKey() {
+				_ = repo.SetKey(m.ID, key)
+			} else {
+				_ = repo.SetKey(m.ID, "")
+			}
+			if hasCookie && rec.Value != "" {
+				_ = repo.SetCookie(m.ID, rec)
+			}
+			a.replaceRuntime(m)
+			a.flash("已添加「" + m.DisplayName() + "」")
+		} else {
+			m, ok := repo.Get(in.editID)
+			if !ok {
+				e.busy = false
+				e.info = ""
+				e.err = "机器不存在"
+				return
+			}
+			oldOrigin := bridgeclient.OriginOf(m.BaseURL)
+			m.Label = strings.TrimSpace(in.label)
+			m.BaseURL = norm
+			m.AuthMode = mode
+			m.HostName = host.Name
+			m.HostSystem = host.System
+			m.HostCustom = host.Custom
+			m.LastSeenAt = now
+			m.LastStatus = profiles.StatusOnline
+			m.LastError = ""
+			if err := repo.Update(m); err != nil {
+				e.busy = false
+				e.info = ""
+				e.err = "保存失败：" + err.Error()
+				return
+			}
+			if mode.NeedsKey() {
+				_ = repo.SetKey(m.ID, key)
+			} else {
+				_ = repo.SetKey(m.ID, "")
+			}
+			if oldOrigin != origin {
+				// The old session cookie belongs to the old origin.
+				_ = repo.SetCookie(m.ID, bridgeclient.CookieRecord{})
+			}
+			if hasCookie && rec.Value != "" {
+				_ = repo.SetCookie(m.ID, rec)
+			}
+			a.replaceRuntime(m)
+			a.flash("已保存「" + m.DisplayName() + "」")
+		}
+		e.busy = false
+		e.info = ""
+		e.err = ""
+		e.closed.Store(true)
+		e.win.Close()
+		if a.home != nil {
+			a.home.Update(func() {})
+		}
+		a.startRefresh(false)
+	})
+}
