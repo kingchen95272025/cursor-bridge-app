@@ -213,6 +213,62 @@ func TestSettingsNotifyTypeSwitchesAndHints(t *testing.T) {
 	}
 }
 
+func TestSettingsKeepAliveRow(t *testing.T) {
+	a, _ := testAppWithRepo(t)
+	a.notifyCapable = true
+	a.notifyPrefs = newNotifyPrefsStore(t.TempDir())
+	a.keepAlive = &fakeKeepAlive{available: true, notificationOK: true}
+	a.tab = 1
+	tt := ui.NewTester(a.view, 390, 800)
+	const keepAliveSub = "退到后台或锁屏时继续检查通知；关闭则仅前台提醒、回前台补发"
+	if !tt.HasText("后台保活") || !tt.HasText(keepAliveSub) {
+		t.Fatalf("keep-alive row missing in %v", tt.Texts())
+	}
+	if tt.HasText("允许后台运行") {
+		t.Error("battery helper row should hide while keep-alive is off")
+	}
+	// Turning the switch on shows the running status and the battery helper.
+	if _, err := a.notifyPrefs.setKeepAlive(true); err != nil {
+		t.Fatal(err)
+	}
+	a.keepAliveOn.Store(true)
+	a.keepAliveIgnoringBattery.Store(false)
+	tt.Frame()
+	for _, want := range []string{"已开启 · 后台监听中，常驻通知会显示在通知栏", "允许后台运行", "点击允许本应用忽略电池优化，提高后台存活率"} {
+		if !tt.HasText(want) {
+			t.Errorf("enabled keep-alive row missing %q in %v", want, tt.Texts())
+		}
+	}
+	a.keepAliveIgnoringBattery.Store(true)
+	tt.Frame()
+	if !tt.HasText("已忽略电池优化；部分机型还需在系统设置中允许自启动") {
+		t.Errorf("battery exemption hint missing: %v", tt.Texts())
+	}
+
+	// A denied notification permission shows the hint under the switch.
+	a3, _ := testAppWithRepo(t)
+	a3.notifyCapable = true
+	a3.notifyPrefs = newNotifyPrefsStore(t.TempDir())
+	a3.keepAlive = &fakeKeepAlive{available: true, notificationOK: false}
+	a3.tab = 1
+	a3.setKeepAlive(true)
+	tt3 := ui.NewTester(a3.view, 390, 900)
+	if !tt3.HasText(keepAlivePermHint) {
+		t.Errorf("keep-alive permission hint missing: %v", tt3.Texts())
+	}
+
+	// Without the native plugin the keep-alive row stays hidden.
+	a2, _ := testAppWithRepo(t)
+	a2.notifyCapable = true
+	a2.notifyPrefs = newNotifyPrefsStore(t.TempDir())
+	a2.keepAlive = &fakeKeepAlive{available: false}
+	a2.tab = 1
+	tt2 := ui.NewTester(a2.view, 390, 800)
+	if tt2.HasText(keepAliveSub) {
+		t.Error("keep-alive row should be hidden without the native plugin")
+	}
+}
+
 func TestSortReorderTarget(t *testing.T) {
 	cases := []struct {
 		index, count int

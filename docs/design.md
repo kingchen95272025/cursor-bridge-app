@@ -1043,8 +1043,8 @@ cursor-bridge-app/
 | `totp_required` 自动切换认证模式表单 | ✅ | 401 `totp_required`（带服务端 mode）时自动切到对应模式并保留已填凭据 + 提示；`totp_not_configured` 从「仅动态密码」切到「连接密钥 + 动态密码」；单测 + 模拟器实测（§18） |
 | 设备列表：名称/主机/地址、状态（在线/离线/需验证/限流）、运行中/等待输入、默认标记、下拉刷新、左滑编辑/删除、空态、摘要卡片 | ✅ | 真机验证（含隔离服务离线 502、在线、删除） |
 | 刷新策略：前台 15s、并发 4、ETag、429 退避、401/403 分类 | ✅ | `internal/app/status.go` 实现；单测 + 真机状态刷新 |
-| 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；2026-12-31 重设计（Hero 卡 + 分组卡片 + SVG 图标）并新增「更新」区块：检查更新 / 下载安装（GitHub Releases，§19）；无通知开关、无后台保活、无日志查看/导出 |
-| 前台提醒（§5.6 MVP 范围） | ✅ | 列表卡片显示运行中/等待输入数量 + 轻提示；**等待输入时系统通知**（每设备一条，同 ID 更新；点击通知进入对应设备 / 冷启动待办）；设置页「发送测试通知」；Android 13+ 权限请求流程实测（§18）。后台保活通知仍为 Phase 2 |
+| 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；2026-12-31 重设计（Hero 卡 + 分组卡片 + SVG 图标）并新增「更新」区块：检查更新 / 下载安装（GitHub Releases，§19）；通知类型开关与后台保活见 §20.1 / §22.1；无日志查看/导出 |
+| 前台提醒（§5.6 MVP 范围） | ✅ | 列表卡片显示运行中/等待输入数量 + 轻提示；**等待输入时系统通知**（每设备一条，同 ID 更新；点击通知进入对应设备 / 冷启动待办）；设置页「发送测试通知」；Android 13+ 权限请求流程实测（§18）。后台保活见 §22.1（0.2.3） |
 | 默认设备（用户追加需求） | ✅ | 编辑页开关、列表「默认」标记、冷启动直进 |
 
 ### 16.3 `bridgeclient`（§6）
@@ -1114,7 +1114,7 @@ cursor-bridge-app/
 |---|---|---|
 | 多机错峰轮询 + waiting 检测 + 卡片运行中/等待数 | ✅ | `internal/app/status.go`，15s、并发 4、ETag；**等待数自 0.2.2 起改由通知 feed 的 pending 不同会话数统计**（全量活跃会话，不再只查前 2 个 `/live`） |
 | 前台通知 + 应用内提示、去重、点击打开对应机器/会话 | ✅ | 0.2.2：任务完成 / 任务失败 / 工具授权 / 等待回答四类系统通知、设置页类型开关、点击直达对应会话（含冷启动）、回前台补发（见 §20.1） |
-| 后台通知（前台服务或 FCM） | ⬜ | 未选型、未实现（已确认本期仅前台实时 + 回前台补发） |
+| 后台通知（前台服务或 FCM） | ✅ | 0.2.3：应用内前台服务（`specialUse`）+ 设置页「后台保活」开关 + 常驻通知 + 电池优化引导（§22.1）；FCM 未做 |
 | 多机地址漂移处理 | 🟡 | 离线状态与错误文案已有；重新扫码/编辑地址流程可用（扫码未真机验证） |
 | 认证续期体验（TOTP 重输、恢复码入口、429 冷却提示） | 🟡 | `needs_auth` 状态 + 编辑页重新验证 + 429 退避/提示；无专门恢复码引导与冷却倒计时 |
 
@@ -1311,3 +1311,35 @@ cursor-bridge-app/
 - 推送测试图到相册后编辑 `pc2` → 选择图片 → 系统 Photo Picker 选中 → 编辑页显示裁剪为方形的自定义预览与「恢复默认」→ 保存后列表显示自定义图标，`files/Cursor Bridge/logos/<设备ID>.png` 落盘（11 KB）。
 - 编辑中「恢复默认」→ 文案与预览回到 Windows 徽标 → 保存后图标文件删除、列表回到 Windows 徽标。
 - 排序模式卡片显示对应设备图标，拖动排序不受影响。
+
+---
+
+## 22. 后台保活与底部标签栏美化（0.2.3，2026-12-31）
+
+> 0.2.3 发布内容；对应实况通知调研见桥接仓库 `docs/live-notifications-design.md`（调研完成，暂不实施）。
+
+### 22.1 后台保活（通知设置）
+
+- **产品行为**：设置页「通知」分组新增「后台保活」开关（默认关闭，`notifications.json` 新增 `keepAlive` 字段，旧文件缺省为 false）。开启后启动 Android 前台服务，退到后台/锁屏仍继续 8 秒轮询通知 feed，通知栏显示一条低重要性静默常驻通知「Cursor Bridge 正在后台监听」（渠道 `mygo.keepalive`，`IMPORTANCE_LOW`，不可划掉）；关闭即停止服务并移除常驻通知，回到原有「仅前台实时 + 回前台补发」兜底。开关开启后副标题显示「已开启 · 后台监听中，常驻通知会显示在通知栏」，并出现「允许后台运行」入口（`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，已允许时副标题改为「已忽略电池优化；部分机型还需在系统设置中允许自启动」）；通知权限未开启或启动失败时在开关下方显示内联提示。
+- **原生实现（Mygo 移动插件）**：新增 `internal/app/keepalive` 包（`mygo-plugin.json` + `android/KeepAlivePlugin.kt`、`android/KeepAliveService.kt`，由 `mygo build` 并入宿主 `dev.mygo` 包与 Gradle）：
+  - manifest 合并权限 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 与 `<service android:name="dev.mygo.KeepAliveService" android:exported="false" android:foregroundServiceType="specialUse">`（含 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`）；
+  - 服务 `onStartCommand` 调用 `startForeground`（API 34+ 带 `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`），`START_NOT_STICKY`（进程被强杀后重新打开 App 自动恢复）；选 `specialUse` 避开 Android 15+ `dataSync` 6 小时/24 小时上限（GitHub Releases 侧载不分发 Play，无需 Play 声明审核）；
+  - 插件方法：`start`（首次开启时经 `PluginHost.requestPermissions` 申请 Android 13+ 通知权限，即使拒绝也启动服务）、`stop`、`state`（running / notificationGranted / ignoringBattery）、`requestIgnoreBattery`（优先系统弹窗，缺失时打开电池优化列表）。
+- **Go 侧**：
+  - `internal/app/keepalive.go`：`keepAliveBackend` 接口（默认 `nativeKeepAlive` 调插件，测试用 fake 替身）、`setKeepAlive`（保存偏好 → 启动/停止服务 → 失败回滚开关并提示）、`startKeepAliveAtStart`、`resumeKeepAlive`（回前台刷新电池状态/重启丢失的服务）、`requestIgnoreBatteryOptimizations` 与 `watchBatteryExemption`（系统电池优化弹窗打开后每 1.5s 轮询豁免状态、最多 60s，用户允许后无需切换前后台即刷新副标题）、`notifyPollBlocked()`（`suspended && !keepAliveOn` 的单一门控）、`keepAliveHint` 原子提示；
+  - `internal/app/notify.go`：`notifyLoop` / `startNotifyPoll` / `pollAllNotifications` 三处 `suspended` 判断改走 `notifyPollBlocked()`；
+  - `internal/app/app.go`：`New` 初始化 backend，`Start` 按偏好自动恢复服务（不再次弹权限框），`OnResume` 触发 `resumeKeepAlive`；
+  - `internal/app/list.go`：设置页「后台保活」开关（`settingsToggleRow`，闪电图标）、状态副标题、内联提示、「允许后台运行」行（充电电池图标）、关于页文案更新；`internal/app/icons.go` 新增 `iconBolt` / `iconBattery`。
+- **测试**：`keepalive_test.go`（偏好持久化/旧文件兼容、启停与门控、失败回滚、不支持环境、通知权限提示、启动与恢复、电池优化引导）；`ui_test.go` 新增 `TestSettingsKeepAliveRow`（默认/开启/电池豁免/提示/无插件隐藏）；`notify_test.go` 既有用例回归通过；`go vet` 干净。
+- **模拟器验收（API 36 arm64 headless，release APK，隔离测试服务 + 测试隧道 `tunnel-test` + 桩 Agent Host）**：
+  - 设置页开启「后台保活」→ `notifications.json` 写 `"keepAlive": true`；`dumpsys activity services` 显示 `KeepAliveService` `isForeground=true types=0x40000000`；`dumpsys notification` 显示常驻通知 `flags=ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE`、`channel=mygo.keepalive` `importance=2`、无声音震动；
+  - 退到桌面（后台）后在测试库结束一个运行中会话 → 12 秒内三台设备各自弹出「任务完成」通知（后台持续轮询生效）；
+  - 关闭「后台保活」→ 偏好写 `"keepAlive": false`、服务消失、常驻通知与「允许后台运行」行消失；退后台结束会话期间无通知，回到 App 后立即补发三台设备完成通知（兜底逻辑不变）；
+  - 再次开启 → 强杀进程（`am force-stop`）→ 重启 App → `Start` 自动恢复前台服务与常驻通知；
+  - 点击「允许后台运行」→ 系统「Let app always run in background?」弹窗 → Allow → `dumpsys deviceidle whitelist` 含 `com.cursorbridge.app`，停留 App 内约 2 秒后副标题自动变为「已忽略电池优化；部分机型还需在系统设置中允许自启动」（`watchBatteryExemption` 轮询）；撤销豁免并回前台后副标题回到「点击允许本应用忽略电池优化，提高后台存活率」。
+- **限制**：进程被系统/厂商省电策略强杀后需重新打开 App 才恢复保活（`START_NOT_STICKY`）；部分国产 ROM 仍需用户在系统设置中允许自启动；FCM 未做。
+
+### 22.2 底部标签栏美化
+
+- `internal/app/list.go`：`tabBar` 从 54dp 改为 60dp、`t.Surface` 表面色 + 顶部 0.5 细线；`tabButton` 改用与设置页一致的 `ui.Icon` + SVG 线性图标（`icons.go` 新增 `iconTabDevices` 显示器+手机、`iconTabSettings` 齿轮；22dp），激活项图标包在 30dp 高/15 圆角胶囊（`Accent.Alpha(0.12)`）内、图标与文字用 Accent 色、文字 12sp/600，未激活用 `TextMuted`/500；移除旧手绘 `machinesIcon` / `settingsIcon` / `strokeIcon`。
+- **测试**：`logo_test.go` 新增 `TestTabAndRowIconsRender`（4 个新 SVG 图标可解析、无 unsupported、可渲染非空）；`ui_test.go` 既有标签切换测试通过；模拟器截图确认设备列表页与设置页底栏（图标辨识度、胶囊、字重对比）。

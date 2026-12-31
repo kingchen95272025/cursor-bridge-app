@@ -39,6 +39,38 @@ func TestDefaultLogoAssets(t *testing.T) {
 	}
 }
 
+func TestTabAndRowIconsRender(t *testing.T) {
+	for name, icon := range map[string]*ui.SVG{
+		"tabDevices":  iconTabDevices,
+		"tabSettings": iconTabSettings,
+		"bolt":        iconBolt,
+		"battery":     iconBattery,
+	} {
+		if icon == nil {
+			t.Fatalf("%s icon is nil", name)
+		}
+		if un := icon.Unsupported(); len(un) > 0 {
+			t.Errorf("%s icon uses unsupported SVG features: %v", name, un)
+		}
+		img := icon.Image(48, 48, color.Black)
+		if img == nil || img.Bounds().Dx() != 48 || img.Bounds().Dy() != 48 {
+			t.Fatalf("%s icon did not render: %v", name, img)
+		}
+		inked := false
+		for y := 0; y < 48 && !inked; y++ {
+			for x := 0; x < 48; x++ {
+				if img.RGBAAt(x, y).A > 0 {
+					inked = true
+					break
+				}
+			}
+		}
+		if !inked {
+			t.Errorf("%s icon rendered blank", name)
+		}
+	}
+}
+
 func TestPlatformLabels(t *testing.T) {
 	for _, platform := range []string{profiles.PlatformMac, profiles.PlatformWindows, profiles.PlatformLinux} {
 		if got := platformFromLabel(labelForPlatform(platform)); got != platform {

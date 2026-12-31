@@ -66,38 +66,38 @@ func (a *App) view(c *ui.Context) {
 	a.clearModal(c)
 }
 
-// tabBar is the compact bottom navigation: a hairline, then two 54dp tabs with
-// a small tinted pill behind the active icon (the system Material bar drew
-// oversized 80dp buttons with a large indicator).
+// tabBar is the bottom navigation: a hairline, then two 60dp tabs on the
+// surface color; the active tab's icon sits in a tinted pill and both icon
+// and label take the accent color.
 func (a *App) tabBar(c *ui.Context) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Height(0.5).Background(t.Border)
-	ui.Row(c).FillWidth().Height(54).AlignItems(ui.Center).Children(func() {
-		a.tabButton(c, 0, "设备", machinesIcon)
-		a.tabButton(c, 1, "设置", settingsIcon)
+	ui.Row(c).FillWidth().Height(60).AlignItems(ui.Center).Background(t.Surface).Children(func() {
+		a.tabButton(c, 0, "设备", iconTabDevices)
+		a.tabButton(c, 1, "设置", iconTabSettings)
 	})
 }
 
-func (a *App) tabButton(c *ui.Context, idx int, label string, draw func(p *ui.Path, r ui.Rect)) {
+func (a *App) tabButton(c *ui.Context, idx int, label string, icon *ui.SVG) {
 	t := c.Theme()
 	active := a.tab == idx
 	color := t.TextMuted
+	weight := 500
 	if active {
 		color = t.Accent
+		weight = 600
 	}
-	item := ui.Column(c.Key(idx)).Grow(1).Basis(0).Height(54).AlignItems(ui.Center).Justify(ui.Center).Gap(2).
+	item := ui.Column(c.Key(idx)).Grow(1).Basis(0).Height(60).AlignItems(ui.Center).Justify(ui.Center).Gap(3).
 		Role(ui.RoleTab).Label(label).Checked(active)
 	item.Children(func() {
-		pill := ui.Row(c).Padding(2, 12).Radius(12)
+		pill := ui.Row(c).Height(30).PaddingX(16).Radius(15).AlignItems(ui.Center).Justify(ui.Center)
 		if active {
 			pill.Background(t.Accent.Alpha(0.12))
 		}
 		pill.Children(func() {
-			ui.Box(c).Size(22, 22).Draw(func(p *ui.Painter, r ui.Rect) {
-				strokeIcon(draw)(p, r, color)
-			})
+			ui.Icon(c, icon).FontSize(22).TextColor(color)
 		})
-		ui.Text(c, label).FontSize(11).TextColor(color).NoWrap()
+		ui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(color).NoWrap()
 	})
 	if item.Clicked() && !active {
 		a.tab = idx
@@ -317,27 +317,6 @@ func (a *App) moveMachine(from, to int) {
 	if home != nil {
 		go home.Update(func() {})
 	}
-}
-
-func strokeIcon(draw func(p *ui.Path, r ui.Rect)) func(p *ui.Painter, r ui.Rect, color ui.Color) {
-	return func(p *ui.Painter, r ui.Rect, color ui.Color) {
-		var l ui.Path
-		draw(&l, r)
-		p.StrokePath(&l, 2, color)
-	}
-}
-
-func machinesIcon(p *ui.Path, r ui.Rect) {
-	p.MoveTo(r.X+4, r.Y+6).LineTo(r.X+20, r.Y+6)
-	p.MoveTo(r.X+4, r.Y+12).LineTo(r.X+20, r.Y+12)
-	p.MoveTo(r.X+4, r.Y+18).LineTo(r.X+20, r.Y+18)
-}
-
-func settingsIcon(p *ui.Path, r ui.Rect) {
-	p.MoveTo(r.X+4, r.Y+7).LineTo(r.X+20, r.Y+7)
-	p.MoveTo(r.X+4, r.Y+17).LineTo(r.X+20, r.Y+17)
-	p.Circle(r.X+9, r.Y+7, 2.5)
-	p.Circle(r.X+15, r.Y+17, 2.5)
 }
 
 func plusIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
@@ -642,6 +621,46 @@ func (a *App) settingsView(c *ui.Context) {
 					value:    prefs.Question,
 					onChange: func(on bool) { a.setNotifyPref(NotifyQuestion, on) },
 				})
+				if a.keepAliveSupported() {
+					settingsDivider(c)
+					keepAliveSub := "退到后台或锁屏时继续检查通知；关闭则仅前台提醒、回前台补发"
+					switch {
+					case prefs.KeepAlive && a.keepAliveOn.Load():
+						keepAliveSub = "已开启 · 后台监听中，常驻通知会显示在通知栏"
+					case prefs.KeepAlive:
+						keepAliveSub = "已开启，正在启动后台服务…"
+					}
+					a.settingsToggleRow(c, settingsToggleOptions{
+						key:      "notifyKeepAlive",
+						icon:     iconBolt,
+						tint:     t.Accent,
+						title:    "后台保活",
+						subtitle: keepAliveSub,
+						value:    prefs.KeepAlive,
+						onChange: func(on bool) { go a.setKeepAlive(on) },
+					})
+					if hint := a.keepAliveHintText(); hint != "" {
+						settingsDivider(c)
+						ui.Column(c).Padding(12, 10).Children(func() {
+							ui.Text(c, hint).FontSize(12).TextColor(t.Warning)
+						})
+					}
+					if prefs.KeepAlive {
+						settingsDivider(c)
+						batterySub := "点击允许本应用忽略电池优化，提高后台存活率"
+						if a.keepAliveIgnoringBattery.Load() {
+							batterySub = "已忽略电池优化；部分机型还需在系统设置中允许自启动"
+						}
+						a.settingsRow(c, settingsRowOptions{
+							key:      "allowBackground",
+							icon:     iconBattery,
+							tint:     t.Success,
+							title:    "允许后台运行",
+							subtitle: batterySub,
+							onClick:  func() { go a.requestIgnoreBatteryOptimizations() },
+						})
+					}
+				}
 				settingsDivider(c)
 				a.settingsRow(c, settingsRowOptions{
 					key:      "testNotify",
@@ -926,7 +945,7 @@ func (a *App) settingsAboutCard(c *ui.Context) {
 			"远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",
 			"手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
 			"会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到设备列表。",
-			"系统通知支持任务完成、任务失败、工具授权与等待回答，仅 App 前台运行时提醒；退到后台不刷新状态，回到 App 时补发期间完成的任务。",
+			"系统通知支持任务完成、任务失败、工具授权与等待回答；默认仅 App 前台运行时提醒，回到 App 时补发后台期间完成的任务；设置页开启「后台保活」后由前台服务在后台持续检查（会显示一条常驻通知）。",
 			"连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
 		} {
 			ui.Text(c, "· "+line).FontSize(12).TextColor(t.TextMuted)

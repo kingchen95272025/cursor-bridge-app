@@ -33,12 +33,16 @@ func validNotifyKind(kind NotifyKind) bool {
 }
 
 // NotifyPrefs is the global switch of each notification kind (one set shared
-// by every machine, as the settings page presents it).
+// by every machine, as the settings page presents it). KeepAlive is the
+// background keep-alive switch: when on, the Android foreground service keeps
+// polling in the background; when off the app only polls in the foreground
+// and catches up on resume.
 type NotifyPrefs struct {
-	Done     bool `json:"done"`
-	Failed   bool `json:"failed"`
-	Approval bool `json:"approval"`
-	Question bool `json:"question"`
+	Done      bool `json:"done"`
+	Failed    bool `json:"failed"`
+	Approval  bool `json:"approval"`
+	Question  bool `json:"question"`
+	KeepAlive bool `json:"keepAlive"`
 }
 
 func defaultNotifyPrefs() NotifyPrefs {
@@ -91,10 +95,12 @@ func (p *NotifyPrefs) set(kind NotifyKind, on bool) bool {
 const notifyPrefsFile = "notifications.json"
 
 // notifyPrefsFilePayload is what the JSON file holds. Types is a map so a
-// partial or older file cannot turn the missing kinds off.
+// partial or older file cannot turn the missing kinds off. KeepAlive defaults
+// to false when an older file does not have it.
 type notifyPrefsFilePayload struct {
-	Version int             `json:"version"`
-	Types   map[string]bool `json:"types"`
+	Version   int             `json:"version"`
+	Types     map[string]bool `json:"types"`
+	KeepAlive bool            `json:"keepAlive"`
 }
 
 // notifyPrefsStore keeps the global notification type switches in
@@ -128,6 +134,7 @@ func (s *notifyPrefsStore) load() {
 			prefs.set(kind, on)
 		}
 	}
+	prefs.KeepAlive = payload.KeepAlive
 	s.prefs = prefs
 }
 
@@ -157,6 +164,24 @@ func (s *notifyPrefsStore) set(kind NotifyKind, on bool) (bool, error) {
 	return true, nil
 }
 
+// setKeepAlive flips the background keep-alive switch, persists the file and
+// reports whether it changed.
+func (s *notifyPrefsStore) setKeepAlive(on bool) (bool, error) {
+	if s == nil {
+		return false, errors.New("通知设置不可用")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prefs.KeepAlive == on {
+		return false, nil
+	}
+	s.prefs.KeepAlive = on
+	if err := s.saveLocked(); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 func (s *notifyPrefsStore) saveLocked() error {
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -170,6 +195,7 @@ func (s *notifyPrefsStore) saveLocked() error {
 			string(NotifyApproval): s.prefs.Approval,
 			string(NotifyQuestion): s.prefs.Question,
 		},
+		KeepAlive: s.prefs.KeepAlive,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {

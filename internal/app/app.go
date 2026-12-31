@@ -80,6 +80,14 @@ type App struct {
 	notifyStates  map[string]*machineNotify
 	notifyPolling bool
 	notifyIssue   string
+
+	// Background keep-alive (keepalive.go): the Android foreground service
+	// that keeps notifyLoop polling while the app is in the background.
+	keepAlive                keepAliveBackend
+	keepAliveOn              atomic.Bool  // foreground service running
+	keepAliveIgnoringBattery atomic.Bool  // battery optimization exemption granted
+	keepAliveHint            atomic.Value // string; last keep-alive outcome shown under the switch
+	keepAliveMu              sync.Mutex
 }
 
 const (
@@ -90,8 +98,9 @@ const (
 // New creates the app state (call Start from mygo.App.WhenReady).
 func New() *App {
 	return &App{
-		runtimes: map[string]*runtimeMachine{},
-		stopCh:   make(chan struct{}),
+		runtimes:  map[string]*runtimeMachine{},
+		stopCh:    make(chan struct{}),
+		keepAlive: nativeKeepAlive{},
 	}
 }
 
@@ -145,6 +154,7 @@ func (a *App) Start() error {
 		a.suspended.Store(false)
 		a.startRefresh(true)
 		a.startNotifyPoll()
+		go a.resumeKeepAlive()
 	})
 
 	a.started.Store(true)
@@ -152,6 +162,7 @@ func (a *App) Start() error {
 
 	go a.loop()
 	go a.notifyLoop()
+	go a.startKeepAliveAtStart()
 	a.startRefresh(true)
 	a.startNotifyPoll()
 	return nil

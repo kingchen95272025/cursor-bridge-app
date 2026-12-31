@@ -4,8 +4,8 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 
 - **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各设备现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
 - **应用**：`Cursor Bridge`（包名 `com.cursorbridge.app`），minSdk 26，发布仅 arm64-v8a，Release 仅支持 HTTPS 地址。
-- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成模拟器验收与第二批增强**（见 [docs/design.md](docs/design.md) §17–§19）；**v0.2.2 已发布**（第三批：四类系统通知（任务完成 / 任务失败 / 工具授权 / 等待回答）+ 设置页通知类型管理 + 点击直达会话 + 设备列表拖动排序（§20，需桥接 0.3.83+ 的通知 feed 接口，旧版自动降级）+ 设备图标（平台默认徽标 macOS / Windows / Linux 与自定义图片上传，§21））；v0.2.1（设置页重设计、应用内检查更新/下载安装、TOTP 自动切换、等待输入通知等）。
-- **发布**：[v0.2.2](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.2) —— 下载 `cursor-bridge-0.2.2.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。历史版本：[v0.2.1](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.1)、[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0)。
+- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成模拟器验收与第二批增强**（见 [docs/design.md](docs/design.md) §17–§19）；**v0.2.3 已发布**（第四批：通知后台保活（应用内 `specialUse` 前台服务 + 设置页「后台保活」开关 + 电池优化引导）+ 底部标签栏美化（新线性 SVG 图标与胶囊激活态），§22）；v0.2.2（第三批：四类系统通知（任务完成 / 任务失败 / 工具授权 / 等待回答）+ 设置页通知类型管理 + 点击直达会话 + 设备列表拖动排序（§20，需桥接 0.3.83+ 的通知 feed 接口，旧版自动降级）+ 设备图标（平台默认徽标 macOS / Windows / Linux 与自定义图片上传，§21））；v0.2.1（设置页重设计、应用内检查更新/下载安装、TOTP 自动切换、等待输入通知等）。实况通知（Android 16 Live Updates）调研完成、暂不实施，方案见桥接仓库 `docs/live-notifications-design.md`。
+- **发布**：[v0.2.3](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.3) —— 下载 `cursor-bridge-0.2.3.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。历史版本：[v0.2.2](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.2)、[v0.2.1](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.1)、[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0)。
 - **完成情况**：设计文档 §16 逐项标注 Phase 0/1/2/3 的完成状态与缺口。
 - **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15，完成情况见 §16）
 - **测试指南**：[docs/testing.md](docs/testing.md)
@@ -63,17 +63,17 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 - **语音与附件**：WebView 语音输入可用（声明 `MODIFY_AUDIO_SETTINGS` + `RECORD_AUDIO`，实测录音→停止→转写填入输入框）；附件面板支持照片/拍照/文件（Mygo `onShowFileChooser` 拉起系统选择器；页面压缩后上传，实测图片/文件上传与附件状态渲染正常）。
 - **返回行为**：`OverlayShortcut(KeyBack/Escape)` → 页面 `__bridgeShellBack()` 处理弹窗/抽屉/详情，首页则由壳层回设备列表（配合网页 `?shell=1`；旧版页面按 history 状态降级）。
 - **默认设备**：编辑设备里可设「设为默认设备」，列表显示「默认」标记；打开 App 直接进入默认设备（首台添加的设备自动设为默认）。
-- **外观**：圆角设备卡片 + 底部摘要卡片（共 N 台设备 / N 在线）、紧凑底部标签栏、圆形添加按钮、Cursor 图标作为应用图标；添加/编辑设备页为分区卡片样式（设备信息 / 认证 / 启动 + 全宽按钮）；状态栏/导航栏/底部操作条与执行页背景色一致（浅色 `#F5F5F5` / 深色 `#101217`），全面屏沉浸显示。
-- **设置页与应用内更新**：Hero 卡（应用图标 / 名称 / 版本 pill）+ 分组圆角卡片（设备：刷新全部状态、清除全部凭据；通知：任务完成 / 任务失败 / 工具授权 / 等待回答四类开关与发送测试通知；更新：检查更新、下载安装；关于）。检查更新读 GitHub Releases（`kingchen95272025/cursor-bridge-app` 的 `releases/latest`），比较版本后展示新版本与说明，下载 APK 到缓存并经系统安装器安装（声明 `REQUEST_INSTALL_PACKAGES`；未授权时跳系统「安装未知应用」设置页，返回后再点安装）；`CURSOR_BRIDGE_UPDATE_API` 可改 API 根（测试用）。页面内容下载仍受 Android 平台限制（§18.4）。
-- **系统通知（四类，仅 App 前台运行时生效）**：轮询设备执行服务的通知 feed（8 秒，回前台立即补拉），按设置页开关发出系统通知——任务完成 / 任务失败（一次性事件，按事件 id 去重）、工具授权（审批）与等待回答（问答，按「设备 + 类型 + 会话」聚合，处理完自动关闭）；点击通知直达对应会话（`?shell=1&conversation=<id>`，同设备复用 WebView 导航，冷启动同样生效）；退后台不轮询、回前台补发期间完成的任务；通知偏好存 `notifications.json`（默认全开）；网页 / 浏览器环境不接入系统通知。需桥接 **0.3.83+**，旧版 404 时静默降级为无通知。
+- **外观**：圆角设备卡片 + 底部摘要卡片（共 N 台设备 / N 在线）、紧凑底部标签栏（新线性 SVG 图标：设备=显示器+手机、设置=齿轮；激活项 30dp 圆角胶囊 + 12sp/600 文字，§22.2）、圆形添加按钮、Cursor 图标作为应用图标；添加/编辑设备页为分区卡片样式（设备信息 / 认证 / 启动 + 全宽按钮）；状态栏/导航栏/底部操作条与执行页背景色一致（浅色 `#F5F5F5` / 深色 `#101217`），全面屏沉浸显示。
+- **设置页与应用内更新**：Hero 卡（应用图标 / 名称 / 版本 pill）+ 分组圆角卡片（设备：刷新全部状态、清除全部凭据；通知：任务完成 / 任务失败 / 工具授权 / 等待回答四类开关、后台保活开关与「允许后台运行」入口（§22.1）与发送测试通知；更新：检查更新、下载安装；关于）。检查更新读 GitHub Releases（`kingchen95272025/cursor-bridge-app` 的 `releases/latest`），比较版本后展示新版本与说明，下载 APK 到缓存并经系统安装器安装（声明 `REQUEST_INSTALL_PACKAGES`；未授权时跳系统「安装未知应用」设置页，返回后再点安装）；`CURSOR_BRIDGE_UPDATE_API` 可改 API 根（测试用）。页面内容下载仍受 Android 平台限制（§18.4）。
+- **系统通知（四类，默认仅 App 前台运行时生效）**：轮询设备执行服务的通知 feed（8 秒，回前台立即补拉），按设置页开关发出系统通知——任务完成 / 任务失败（一次性事件，按事件 id 去重）、工具授权（审批）与等待回答（问答，按「设备 + 类型 + 会话」聚合，处理完自动关闭）；点击通知直达对应会话（`?shell=1&conversation=<id>`，同设备复用 WebView 导航，冷启动同样生效）；退后台不轮询、回前台补发期间完成的任务；通知偏好存 `notifications.json`（默认全开）；网页 / 浏览器环境不接入系统通知。需桥接 **0.3.83+**，旧版 404 时静默降级为无通知。**后台保活（0.2.3，§22.1）**：设置页「通知」新增「后台保活」开关（默认关闭），开启后由 Android 前台服务（`specialUse`）保持后台轮询并显示常驻静默通知，可引导忽略电池优化；关闭则回退前台实时 + 回前台补发。
 - **状态监控**：启动/回前台/15s 定时/手动刷新，并发 4、ETag、429 退避、错误分类与中文提示；设备行「等待输入」由通知 feed 的 pending 不同会话数统计（全量活跃会话）。
 - **安全**：连接密钥/Cookie 存系统安全存储（Android Keystore）；密码/密钥不写日志；错误信息脱敏。
 - **测试**：`bridgeclient` / `profiles` / `app` 单元测试 + 无头 UI 测试；真实桥接与隔离执行服务（HTTPS 隧道）协议探测通过。
 
 ## 尚未完成（后续阶段）
 
-- 模拟器验收已覆盖（2026-12-31，见 [docs/design.md](docs/design.md) §17、§18）：真实手选照片/文件返回上传（含 Mygo #4670 本地补丁）、全面屏手势返回、真实 TOTP / key+totp / 恢复码登录、服务重启自动换 token、密钥禁用提示、隧道换址重验证、多机 5 台并行、删除设备；第二批：`totp_required` 表单自动切换、等待输入系统通知（点击进入设备 / 设置页测试通知）、性能实测（冷启 1.8s、PSS ≈128 MB）；第三批（§20）：四类系统通知（审批 / 问答 / 完成 / 失败）与文案、处理完自动关闭、点击与冷启动直达会话、退后台不提醒与回前台补发、设置页开关即时生效与持久化、拖动排序持久化；设备图标（§21）：平台默认徽标切换与持久化、系统 Photo Picker 自定义上传与落盘、「恢复默认」删除图标文件、排序模式图标显示。
+- 模拟器验收已覆盖（2026-12-31，见 [docs/design.md](docs/design.md) §17、§18）：真实手选照片/文件返回上传（含 Mygo #4670 本地补丁）、全面屏手势返回、真实 TOTP / key+totp / 恢复码登录、服务重启自动换 token、密钥禁用提示、隧道换址重验证、多机 5 台并行、删除设备；第二批：`totp_required` 表单自动切换、等待输入系统通知（点击进入设备 / 设置页测试通知）、性能实测（冷启 1.8s、PSS ≈128 MB）；第三批（§20）：四类系统通知（审批 / 问答 / 完成 / 失败）与文案、处理完自动关闭、点击与冷启动直达会话、退后台不提醒与回前台补发、设置页开关即时生效与持久化、拖动排序持久化；设备图标（§21）：平台默认徽标切换与持久化、系统 Photo Picker 自定义上传与落盘、「恢复默认」删除图标文件、排序模式图标显示；第四批（§22，0.2.3）：后台保活开关（前台服务 `specialUse`、常驻静默通知、退后台完成任务仍提醒、关闭后回前台补发、强杀重启恢复、电池优化弹窗与状态刷新）与底部标签栏新图标/胶囊样式截图验收。
 - 仍未验证：相机扫码（模拟器无真实摄像头画面）、写操作（发消息/停止/回答，避免触碰真实 Agent Host）。
-- 后台通知 / 推送（Phase 2：前台服务保活或 FCM 待选型）；SSE 客户端（当前 Overview + Live 轮询）。
-- 下载保存：Android 平台 Mygo 未实现下载（WebView 无 `DownloadListener`，`OnWillDownload` 不会被调用，见 §18.4）—— 需上游支持或另建通道；后台保活通知（Phase 2）为后续增强。
+- 后台通知：应用内前台服务（`specialUse`）保活与「后台保活」开关已实现（0.2.3，§22.1）；FCM 推送未做；SSE 客户端（当前 Overview + Live 轮询）。
+- 下载保存：Android 平台 Mygo 未实现下载（WebView 无 `DownloadListener`，`OnWillDownload` 不会被调用，见 §18.4）—— 需上游支持或另建通道。
 - 可选服务端改动 `host.instanceId`；`?shell=1` 与 `__bridgeShellBack` 已随桥接层 **v0.3.80** 发布（`?shell=1` 见 `daf1a9c`，`__bridgeShellBack` 见 `0301b97`）；release keystore 签名与 `mygo publish` 未配置（当前 Release 构建使用 debug key）。

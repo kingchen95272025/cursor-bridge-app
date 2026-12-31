@@ -1,0 +1,17 @@
+{
+  "mobile": {
+    "id": "keepalive",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "KeepAlivePlugin",
+      "permissions": [
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_SPECIAL_USE",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+      ],
+      "application": [
+        "        <service android:name=\"dev.mygo.KeepAliveService\" android:exported=\"false\" android:foregroundServiceType=\"specialUse\">\n            <property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"background notification monitoring\" />\n        </service>"
+      ]
+    }
+  }
+}

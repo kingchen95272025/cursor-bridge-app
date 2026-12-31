@@ -598,8 +598,9 @@ func (a *App) executeNotifyActions(actions []notifyAction) {
 // ---------- polling ----------
 
 // notifyLoop polls the notification feeds of the online machines while the
-// app is in the foreground (Power.OnSuspend sets suspended; OnResume polls
-// right away so events that happened in the background are delivered then).
+// app is in the foreground, or in the background while background keep-alive
+// is on (Power.OnSuspend sets suspended; OnResume polls right away so events
+// that happened in the background are delivered then when keep-alive is off).
 func (a *App) notifyLoop() {
 	t := time.NewTicker(notifyPollInterval)
 	defer t.Stop()
@@ -608,7 +609,7 @@ func (a *App) notifyLoop() {
 		case <-a.stopCh:
 			return
 		case <-t.C:
-			if a.suspended.Load() {
+			if a.notifyPollBlocked() {
 				continue
 			}
 			a.startNotifyPoll()
@@ -617,10 +618,10 @@ func (a *App) notifyLoop() {
 }
 
 // startNotifyPoll runs one notification poll in the background (no-op while
-// one is running, the app is suspended, notifications are unavailable or
-// every kind is switched off).
+// one is running, the app is suspended without keep-alive, notifications are
+// unavailable or every kind is switched off).
 func (a *App) startNotifyPoll() {
-	if a.suspended.Load() || !a.notificationsAvailable() || !a.notifyPrefsSnapshot().anyEnabled() {
+	if a.notifyPollBlocked() || !a.notificationsAvailable() || !a.notifyPrefsSnapshot().anyEnabled() {
 		return
 	}
 	a.notifyMu.Lock()
@@ -649,7 +650,7 @@ func (a *App) pollAllNotifications() {
 	sem := make(chan struct{}, notifyConcurrency)
 	var wg sync.WaitGroup
 	for _, m := range machines {
-		if a.suspended.Load() {
+		if a.notifyPollBlocked() {
 			break
 		}
 		a.mu.Lock()
