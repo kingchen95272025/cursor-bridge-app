@@ -605,6 +605,7 @@ type APIError struct {
    - 不带 `shell=1` 时行为与现在完全一致（网页端/浏览器/PWA 零变化）；
    - 该改动位于桥接仓库 `control/execution-ui.js`（+ `test/`），属已确认的服务端小改（§12.2），**已随桥接层 v0.3.80 发布**（`?shell=1` 见 `daf1a9c`，`__bridgeShellBack` 见 `0301b97`，tag `v0.3.80`）；App 对未包含该参数的旧版服务端自动退化（首页返回先触发页面首页守卫打开侧栏，再按一次回列表），不报错。
 3. 覆盖层在 WebView 中正常渲染；键盘/安全区问题见 §7.5；页面自建的「再返回一次退出页面」提示在壳模式下不再触发。
+4. **侧栏「返回设备列表」入口**（0.2.4，§23）：壳模式下页面左侧栏头部在设置按钮左侧显示图标按钮（`#shellDeviceList`，`devicesBack` 图标，aria/title「返回设备列表」）。仅当宿主壳预置了 `window.__bridgeShellOpenDeviceList()` 时显示：App 在 PreloadScript 注入该函数，调用时导航到同源哨兵路径 `/__bridge_shell__/device-list`；`OnWillNavigate` 识别后取消导航并 `closeMachine()` 直接回设备列表（不经过页面返回栈）。浏览器 / PWA / 旧版 App 没有该函数，按钮隐藏，默认行为不变；旧版页面（< 0.3.84）无该按钮，新版 App 中自然不显示。
 
 ### 7.5 键盘与安全区
 
@@ -823,7 +824,8 @@ cursor-bridge-app/
   - 覆盖层返回栈保持不变（返回键先逐层关闭弹窗/面板）；
   - 覆盖层全关且在首页时，系统返回直接交还壳层（由 Mygo 关闭 WebView 窗口 / 回机器列表），不再需要「按两次」；
   - `history.replaceState/pushState` 的 URL 同步保留 `shell=1`，刷新/后退不丢；
-  - `isStandaloneDisplay()` 逻辑不变。
+  - `isStandaloneDisplay()` 逻辑不变；
+  - 侧栏头部「返回设备列表」入口（0.3.84+）：仅在 `SHELL_MODE` 且宿主壳提供 `window.__bridgeShellOpenDeviceList()` 时显示并调用；无该函数时保持隐藏（`hidden`），设置按钮的靠右布局不变（`[hidden]` 相邻选择器兜底）。
 - 只影响页面脚本，不影响 API 与安全模型；网页端 / 浏览器 / PWA 默认行为不变。
 - App 侧：WebView 加载 `base_url/?shell=1`；对未包含该参数的旧版执行服务自动退化。
 
@@ -1343,3 +1345,44 @@ cursor-bridge-app/
 
 - `internal/app/list.go`：`tabBar` 从 54dp 改为 60dp、`t.Surface` 表面色 + 顶部 0.5 细线；`tabButton` 改用与设置页一致的 `ui.Icon` + SVG 线性图标（`icons.go` 新增 `iconTabDevices` 显示器+手机、`iconTabSettings` 齿轮；22dp），激活项图标包在 30dp 高/15 圆角胶囊（`Accent.Alpha(0.12)`）内、图标与文字用 Accent 色、文字 12sp/600，未激活用 `TextMuted`/500；移除旧手绘 `machinesIcon` / `settingsIcon` / `strokeIcon`。
 - **测试**：`logo_test.go` 新增 `TestTabAndRowIconsRender`（4 个新 SVG 图标可解析、无 unsupported、可渲染非空）；`ui_test.go` 既有标签切换测试通过；模拟器截图确认设备列表页与设置页底栏（图标辨识度、胶囊、字重对比）。
+
+---
+
+## 23. 壳模式侧栏「返回设备列表」入口（0.2.4，2026-12-31）
+
+> 对应桥接仓库 0.3.84；配合 `?shell=1` 壳模式。截图：`test/tmp/shots/emu-22-sidebar-open.png`（侧栏按钮）、`emu-23-back-to-list.png`（点击后回设备列表）。
+
+### 23.1 产品行为
+
+- App 环境（`?shell=1` 壳模式）下，页面左侧栏头部在设置（齿轮）按钮左侧新增「返回设备列表」图标按钮（返回箭头 + 屏幕，`aria-label` / `title`「返回设备列表」）。
+- 点击后直接关闭设备页 WebView，回到 App 原生设备列表（无论当前在首页/会话详情/抽屉），不经过页面返回栈；系统返回手势的逐层返回行为保持不变。
+- 仅当页面检测到宿主壳提供 `window.__bridgeShellOpenDeviceList()` 时显示：浏览器 / PWA、旧版 App 不显示；旧版桥接页面（< 0.3.84）无该按钮，自动降级（仍可用系统返回与首页返回）。
+
+### 23.2 实现
+
+- **桥接层页面**（`magpie-agent-cursor-bridge-enhanced` 0.3.84，`control/execution.html` / `execution-ui.js` / `execution.css`）：
+  - 侧栏头部新增 `<button id="shellDeviceList" class="cx-side-device-list" ... hidden>`；`svgIcon('devicesBack')` 图标；`setupShellDeviceList()` 仅在 `SHELL_MODE` 且 `typeof window.__bridgeShellOpenDeviceList === 'function'` 时取消 `hidden` 并绑定点击调用；`initSidebar` 初始化图标。
+  - 手机端头部顺序：品牌(1) → 设备列表按钮(2，`margin-left:auto`) → 设置(3) → 关闭列表/返回(4)；无 hook 时按钮 `[hidden]` 不占位，`[hidden] + .cx-side-display-toggle` 仍将设置按钮推到右侧。桌面/紧凑侧栏同样位于设置按钮左侧。
+- **App 侧**（`internal/app/webview.go`）：
+  - `shellDeviceListScript()` 追加到设备页 `PreloadScript`，文档起始注入 `window.__bridgeShellOpenDeviceList = function(){ location.href = "/__bridge_shell__/device-list"; }`（同源相对路径）。
+  - `OnWillNavigate` 先判断 `isShellDeviceListNav(raw, mp.origin)`（同源 + 路径为哨兵 `shellDeviceListPath`），命中则 `PreventDefault()` 并 `go a.closeMachine()`；哨兵请求不会发出。
+  - 仍为 untrusted page（不开放 Go 绑定 / TrustedOrigins）。
+- **兼容**：新 App + 旧页面 → 页面无按钮；旧 App + 新页面 → 无 hook 按钮隐藏；新 App + 新页面 → 显示并可用。
+
+### 23.3 测试
+
+- 桥接仓库 `test/execution.test.js`：按钮标记与顺序（在设置按钮之前）、`#shellDeviceList` 默认 `hidden`、CSS 顺序与 `[hidden]` 兜底、`devicesBack` 图标、`setupShellDeviceList()` 的 hook 检测与调用；`demo/` 同步。
+- App 仓库 `internal/app/webview_test.go`：`shellDeviceListScript()` 含 hook 与哨兵路径；`isShellDeviceListNav` 匹配同源哨兵（含 query），拒绝其它路径 / 其它 origin / http / 前后缀伪造域名 / 空 origin。`go test ./...` 全部通过。
+- 浏览器层（headless Chrome + `demo/app.html?shell=1`，390×844）：注入 hook 后侧栏按钮显示、位于设置左侧、触摸点击触发 hook；无 hook 时保持隐藏且设置按钮仍靠右。
+
+### 23.4 模拟器验收（2026-12-31，Windows 本机）
+
+- 环境：Android SDK emulator 37.3.10 + `system-images;android-36;google_apis;x86_64`，AVD `cursor-bridge-api36`（Pixel 7，Android 16，x86_64，`hw.keyboard=yes`），headless `-gpu host`（WHPX + Intel Iris Xe；软件渲染器在此模拟器上会因 LLVM JIT 崩溃）；debug x86_64 构建（临时 `mygo.json` `android.abis` 含 `amd64`，`go tool mygo build -platform android/amd64 -debug`）安装到模拟器，`MYGO_AUTOMATION=@app` + `mygo-automation` 驱动原生 UI，WebView CDP（`tcp:9333`）检查页面。
+- 后端：真实桥接 `https://tunnel-2.example.com`（0.3.83，只读；测试期间临时将工作区 0.3.84 前端文件覆盖到本机已安装 release 目录的 `control/execution-{html,css,ui.js}`，测试后已按备份恢复并校验 SHA-256）。设备添加用「连接密钥」模式验证并保存。
+- 通过项：
+  - 添加设备成功（设备卡显示 `DESKTOP-525VKL7 · <域名>`，在线）；
+  - WebView 加载 `?shell=1`，页面 `typeof window.__bridgeShellOpenDeviceList === 'function'`（PreloadScript 注入生效）；
+  - 打开侧栏：`#shellDeviceList` 可见（`hidden=false`）、位于设置按钮左侧（按钮 x=301 / 设置 x=335 / 关闭 x=369，y=19，29×29 CSS px，间距 6px），顺序「品牌 → 设备列表 → 设置 → 关闭」，无重叠/换行（截图 `emu-22-sidebar-open.png`）；
+  - 真实触摸点击按钮（adb input tap）：WebView 页面 CDP target 消失（`type=page` 计数 0），原生界面回到设备列表（`mygo-automation snapshot` 显示设备卡片 + 底部标签；截图 `emu-23-back-to-list.png`）；
+  - 回归：恢复旧版前端后重开设备页，系统返回（keyevent 4）在首页直接回到设备列表（`__bridgeShellBack()` 返回 false → `closeMachine()`），行为不变。
+- 未覆盖：旧版 App 实机（由 headless Chrome 无 hook 用例覆盖隐藏逻辑）；真机手势返回（本次改动未涉及返回路径）。

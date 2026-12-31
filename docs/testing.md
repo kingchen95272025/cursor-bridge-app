@@ -14,7 +14,19 @@ adb devices          # macOS 新终端 PATH 已含 adb；Windows 先 export PATH
 adb install -r build/android/cursor-bridge-0.1.0.apk
 ```
 
-- 模拟器（macOS 本机已建 AVD `cursor-bridge-api36`：API 36，arm64-v8a；第二 AVD `cursor-bridge-api36-user` 可供窗口模式并存）：
+- 模拟器（macOS 本机已建 AVD `cursor-bridge-api36`：API 36，arm64-v8a；第二 AVD `cursor-bridge-api36-user` 可供窗口模式并存；Windows 本机已建 AVD `cursor-bridge-api36`：API 36 / Android 16，x86_64，Pixel 7，`hw.keyboard=yes`）：
+
+```sh
+# Windows 本机：必须 -gpu host（软件渲染 SwiftShader/lavapipe 在本机模拟器上 LLVM JIT 崩溃）
+export PATH="/d/Android/Sdk/platform-tools:/d/Android/Sdk/emulator:$PATH"
+emulator -avd cursor-bridge-api36 -no-window -no-audio -no-boot-anim -no-snapshot -gpu host
+adb wait-for-device && adb shell getprop sys.boot_completed   # 输出 1 后安装
+# headless 冷启动虚拟 WiFi 可能未连上（wlan0 NO-CARRIER / ping 报 Network is unreachable）：
+adb shell svc wifi enable; adb shell cmd wifi connect-network AndroidWifi open
+adb shell settings put global hide_error_dialogs 1           # 软件渲染偶发 SystemUI ANR 弹窗会拦截输入
+# x86_64 模拟器调试构建：临时给 mygo.json 的 android.abis 加 "amd64"
+go tool mygo build -platform android/amd64 -debug -o build/android-debug
+```
 
 > 附加自测（2026-12-31）：设置页 →「发送测试通知」（首次弹通知权限 Allow 后通知栏出现「Cursor Bridge 通知测试」）；添加设备用 totp / key+totp 的 key 选「连接密钥」→ 保存时自动切到对应模式并提示（`totp_required` 自动切换）；「检查更新」→ 有新版本时显示说明与「下载并安装」→ 下载进度 → 无授权跳系统「安装未知应用」→ 允许后返回再点安装 → 系统安装器（端到端可用本地 mock：`CURSOR_BRIDGE_UPDATE_API=http://10.0.2.2:<port>` 经 debug 版 `mygo.env` 传入）。
 
@@ -114,6 +126,7 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:
 | S16 | 删除与清凭据 | 左滑设备 → 删除；设置 → 清除全部已保存凭据 | 删除后卡片消失、凭据清除；清凭据后卡片变「需验证」；确认弹窗可用 |
 | S17 | 编辑地址 | 左滑编辑 → 改地址/名称/认证方式 → 保存 | 保存后列表更新；换域名后旧 Cookie 失效需重新验证（符合预期） |
 | S18 | 后台/前台 | 设备页按 Home 退后台再回来；切 Wi-Fi/飞行模式 | 回前台状态刷新正常；断网时卡片离线、恢复后自动/下拉恢复在线 |
+| S23 | 侧栏返回设备列表入口 | 打开设备页（桥接 0.3.84+ 的新版页面，App 0.2.4+）→ 点击左上角菜单打开侧栏 | 设置（齿轮）按钮左侧显示「返回设备列表」图标按钮；真实点击后直接关闭设备页回到设备列表；旧版桥接页面 / 旧版 App 不显示该按钮，设置按钮仍靠右；系统返回逐层行为不变 |
 | S21 | 默认设备 | 编辑设备 → 打开「设为默认设备」→ 保存 → 强杀并重开 App | 列表卡片显示「默认」；重开 App 直接进入该设备页面；返回可回设备列表 |
 | S22 | 应用图标 | 桌面查看 Cursor Bridge 图标 | 与执行页 Cursor 图标一致（黑底圆角方块 + 白色立方体光标） |
 | S19 | 安全 | 抽查日志/界面/错误文案 | 不显示连接密钥/动态码/Cookie 明文；错误信息为中文提示 |

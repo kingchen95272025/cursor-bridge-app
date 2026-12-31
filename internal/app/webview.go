@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
 )
+
+// shellDeviceListPath is the same-origin sentinel the shell-mode page's
+// "back to device list" entry navigates to. The navigation is never sent:
+// configureMachinePage's OnWillNavigate cancels it and closes the machine
+// page (see shellDeviceListScript / isShellDeviceListNav).
+const shellDeviceListPath = "/__bridge_shell__/device-list"
 
 // machinePage is the machine currently shown as an embedded WebView inside the
 // root native-UI window.
@@ -62,22 +69,25 @@ func (a *App) openMachineTarget(id, conversationID string) {
 		}
 		return
 	}
-	// Every page load gets two document-start scripts:
+	// Every page load gets these document-start scripts:
 	//  1. the saved shell session cookie (so opening a device does not ask to
-	//     sign in again), and
+	//     sign in again),
 	//  2. a safe-area neutralizer: Mygo's Android host keeps the embedded
 	//     WebView itself inside the system bars, while the WebView still
 	//     reports env(safe-area-inset-top/bottom) to the page, so the page's
 	//     own safe-area paddings would be applied a second time (a blank band
 	//     above its header and below the composer). The script fetches the
 	//     page's stylesheet, replaces those env() values with 0px and appends
-	//     the copy last, so the page fills the space it is actually given.
+	//     the copy last, so the page fills the space it is actually given, and
+	//  3. the shell-mode "back to device list" hook the page's sidebar entry
+	//     calls (window.__bridgeShellOpenDeviceList()).
 	opts := mygo.WebViewOptions{}
-	scripts := make([]string, 0, 2)
+	scripts := make([]string, 0, 3)
 	if s := a.cookieSeedScript(m); s != "" {
 		scripts = append(scripts, s)
 	}
 	scripts = append(scripts, safeAreaOverrideScript())
+	scripts = append(scripts, shellDeviceListScript())
 	opts.Page.PreloadScript = strings.Join(scripts, "\n")
 	web, err := home.NewWebView(opts)
 	if err != nil {
@@ -152,6 +162,14 @@ func (a *App) configureMachinePage(mp *machinePage, m machineProfile) {
 	pg.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		raw := strings.TrimSpace(e.URL)
 		if raw == "" {
+			return
+		}
+		// The page's sidebar "back to device list" entry (shell mode) navigates
+		// to the sentinel path; cancel it and return to the native device list
+		// instead of requesting it.
+		if isShellDeviceListNav(raw, mp.origin) {
+			e.PreventDefault()
+			go a.closeMachine()
 			return
 		}
 		lower := strings.ToLower(raw)
@@ -245,6 +263,30 @@ func validCookieToken(v string) bool {
 // rounded display corners.
 func safeAreaOverrideScript() string {
 	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px")+extra;var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}fetch("/execution.css",{cache:"force-cache"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
+}
+
+// shellDeviceListScript returns the document-start script that exposes
+// window.__bridgeShellOpenDeviceList() to the page. New execution pages
+// (?shell=1) show their sidebar "back to device list" button only when this
+// function exists and call it on click; it starts a same-origin navigation to
+// shellDeviceListPath, which OnWillNavigate cancels and turns into
+// closeMachine(). Older pages without the button ignore the hook, and pages
+// under older app versions do not see it, so the button stays hidden.
+func shellDeviceListScript() string {
+	return `(function(){try{window.__bridgeShellOpenDeviceList=function(){location.href="` + shellDeviceListPath + `";};}catch(e){}})();`
+}
+
+// isShellDeviceListNav reports whether a main-frame navigation targets the
+// shell's "back to device list" sentinel on the machine's own origin.
+func isShellDeviceListNav(rawURL, origin string) bool {
+	if origin == "" || bridgeclient.OriginOf(rawURL) != origin {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Path == shellDeviceListPath
 }
 
 // handleMachineBack handles the system back / Escape while a machine page is

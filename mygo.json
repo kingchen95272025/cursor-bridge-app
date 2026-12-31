@@ -1,7 +1,7 @@
 {
   "name": "Cursor Bridge",
   "identifier": "com.cursorbridge.app",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "out": "build",
   "ios": { "minimumSystemVersion": "17.0" },
   "android": {
