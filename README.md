@@ -4,8 +4,8 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 
 - **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各设备现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
 - **应用**：`Cursor Bridge`（包名 `com.cursorbridge.app`），minSdk 26，发布仅 arm64-v8a，Release 仅支持 HTTPS 地址。
-- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成一轮模拟器验收**（见 [docs/design.md](docs/design.md) §17）。
-- **发布**：[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0) —— 下载 `cursor-bridge-0.1.0.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。
+- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成模拟器验收与第二批增强**（见 [docs/design.md](docs/design.md) §17–§19）；**v0.2.1 已发布**（设置页重设计、应用内检查更新/下载安装、TOTP 自动切换、等待输入通知等）。
+- **发布**：[v0.2.1](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.1) —— 下载 `cursor-bridge-0.2.1.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。历史版本：[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0)。
 - **完成情况**：设计文档 §16 逐项标注 Phase 0/1/2/3 的完成状态与缺口。
 - **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15，完成情况见 §16）
 - **测试指南**：[docs/testing.md](docs/testing.md)
