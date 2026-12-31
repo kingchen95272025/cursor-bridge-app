@@ -1043,7 +1043,7 @@ cursor-bridge-app/
 | `totp_required` 自动切换认证模式表单 | ✅ | 401 `totp_required`（带服务端 mode）时自动切到对应模式并保留已填凭据 + 提示；`totp_not_configured` 从「仅动态密码」切到「连接密钥 + 动态密码」；单测 + 模拟器实测（§18） |
 | 设备列表：名称/主机/地址、状态（在线/离线/需验证/限流）、运行中/等待输入、默认标记、下拉刷新、左滑编辑/删除、空态、摘要卡片 | ✅ | 真机验证（含隔离服务离线 502、在线、删除） |
 | 刷新策略：前台 15s、并发 4、ETag、429 退避、401/403 分类 | ✅ | `internal/app/status.go` 实现；单测 + 真机状态刷新 |
-| 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；无通知开关、无后台保活、无日志查看/导出 |
+| 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；2026-12-31 重设计（Hero 卡 + 分组卡片 + SVG 图标）并新增「更新」区块：检查更新 / 下载安装（GitHub Releases，§19）；无通知开关、无后台保活、无日志查看/导出 |
 | 前台提醒（§5.6 MVP 范围） | ✅ | 列表卡片显示运行中/等待输入数量 + 轻提示；**等待输入时系统通知**（每设备一条，同 ID 更新；点击通知进入对应设备 / 冷启动待办）；设置页「发送测试通知」；Android 13+ 权限请求流程实测（§18）。后台保活通知仍为 Phase 2 |
 | 默认设备（用户追加需求） | ✅ | 编辑页开关、列表「默认」标记、冷启动直进 |
 
@@ -1222,3 +1222,33 @@ cursor-bridge-app/
 
 - 键盘残留观察项（§17）未改：Mygo Go API 无收起软键盘入口，`SurfaceWindow` 的 IME 控制不覆盖嵌入式 WebView。列为待办（可在 Mygo `WebWindow` 隐藏/销毁时 `hideSoftInputFromWindow`）。
 - 遗留/未做：下载（18.4）、后台通知 / 前台服务保活、SSE 客户端、`host.instanceId`、相机扫码（模拟器无摄像头）、写操作、release keystore、Deep link 等 Phase 3 项。
+
+---
+
+## 19. 设置页重设计与应用内更新（2026-12-31 晚）
+
+### 19.1 设置页重设计
+
+- 顶部 Hero 卡：应用图标（`internal/app/assets/icon.png`，go:embed + `ui.DecodeImage`，与 `resources/icon.png` 同一张图）+ 「Cursor Bridge」+ 版本 pill（`v0.1.0`）+ 副标题「多机远程控制客户端」；图标解码失败退回「CB」字母徽标。
+- 分组圆角卡片（`t.Surface` + 1px `t.Border` + 16 圆角），小号分组标题：设备 / 通知 / 更新 / 关于。
+- 行（`settingsRow`）：彩色圆角图标徽标（`internal/app/icons.go` 4 个 24×24 线性 SVG：refresh / bell / download / trash，`ui.MustParseSVG` + `ui.Icon`）+ 标题 + 副标题 + 可选右侧状态 pill + chevron「›」，`mobile.Ink` 波纹；「清除全部已保存凭据」为危险色（红字 + 红图标）。
+- 「关于」改为卡片内 5 条小字边界说明。
+
+### 19.2 应用内检查更新与安装
+
+- 数据源：GitHub Releases（`kingchen95272025/cursor-bridge-app` 的 `releases/latest`；`Accept: application/vnd.github+json`、`User-Agent: cursor-bridge-app`）。`CURSOR_BRIDGE_UPDATE_API` 环境变量可覆盖 API 根（测试用；Android 上经 debug 版 `mygo.env` 传入）。
+- 检查更新：点击「检查更新」→ 拉 latest → `tag_name` 与 `mygo.App.Version()` 比较（去 `v`、忽略 `-`/`+` 后缀，数字逐段比较）→ 行尾 pill「已是最新 / 有新版本」；失败显示中文错误。
+- 有新版本时卡片展开：版本名、Release 说明摘要（前 4 行、≤220 字）、「下载并安装 vX.Y.Z」按钮 → 下载到 `App.Path(PathCache)/updates/<asset>.apk`（先 `.part` 后改名；进度百分比实时更新按钮文字）。
+- 安装：下载完调 `mygo.Shell.OpenExternal("file://<apk>")` → Android 宿主本地补丁（`third_party/mygo` `HostImpl.openURL`）：`file://*.apk` 走 FileProvider（`<pkg>.mygo.files`，`cache-path` 已允许）+ `ACTION_VIEW`（`application/vnd.android.package-archive`）；未授予「安装未知应用」（`canRequestPackageInstalls()` false）时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES` 并返回失败 → 页面提示「已打开系统设置：请允许本应用「安装未知应用」，返回后再点一次安装」，按钮变「安装已下载的安装包」。
+- `mygo.json` 增加 `REQUEST_INSTALL_PACKAGES` 权限。
+- 模拟器端到端验证（本地 mock 更新服务 `http://10.0.2.2:18080`，`CURSOR_BRIDGE_UPDATE_API` 经 `mygo.env` 传入）：
+  1. 检查更新 →「发现新版本 v0.2.0」+ 更新说明 + 按钮；
+  2. 点下载 →「正在下载… 64%」→ 完成 → 无授权 → 自动跳系统「安装未知应用」页 + App 提示；
+  3. 打开「Allow from this source」→ 返回 →「安装已下载的安装包」→ 系统安装器「Do you want to update this app?」→ Update → `InstallSuccess`，`lastUpdateTime` 更新；
+  4. 真实 GitHub（api.github.com）在模拟器直连被 RST → 界面正确显示「检查更新失败：… connection reset by peer」（宿主机走代理可访问；真机有可用网络/代理时正常工作）。
+- 单测 `update_test.go`：版本比较、apk 资产选择（arm64 优先）、Release 解析与请求头、404/403 错误、下载进度与 `.part` 清理、说明截断。
+
+### 19.3 其他
+
+- 设置页操作反馈：`a.flash` 文案只在设备列表视图渲染（`machinesView`），设置页内的即时反馈目前靠行内状态（更新卡片）；「已清除全部保存的凭据」等 flash 需切回设备页可见。可后续统一在根视图显示。
+- 观察：mygo-automation 的无障碍 press 对「检查更新」行未生效（同结构的其他行正常）；真实触摸（坐标 tap）正常，不影响用户。
