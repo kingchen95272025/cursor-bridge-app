@@ -69,8 +69,8 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 
 ## 尚未完成（后续阶段）
 
-- 模拟器验收已覆盖（2026-12-31，见 [docs/design.md](docs/design.md) §17）：真实手选照片/文件返回上传（含 Mygo #4670 本地补丁）、全面屏手势返回、真实 TOTP / key+totp / 恢复码登录、服务重启自动换 token、密钥禁用提示、隧道换址重验证、多机 5 台并行、删除设备。
+- 模拟器验收已覆盖（2026-12-31，见 [docs/design.md](docs/design.md) §17、§18）：真实手选照片/文件返回上传（含 Mygo #4670 本地补丁）、全面屏手势返回、真实 TOTP / key+totp / 恢复码登录、服务重启自动换 token、密钥禁用提示、隧道换址重验证、多机 5 台并行、删除设备；第二批：`totp_required` 表单自动切换、等待输入系统通知（点击进入设备 / 设置页测试通知）、性能实测（冷启 1.8s、PSS ≈128 MB）。
 - 仍未验证：相机扫码（模拟器无真实摄像头画面）、写操作（发消息/停止/回答，避免触碰真实 Agent Host）。
 - 后台通知 / 推送（Phase 2：前台服务保活或 FCM 待选型）；SSE 客户端（当前 Overview + Live 轮询）。
-- 下载保存（`OnWillDownload` 当前为空回调）、`totp_required` 表单自动切换、前台系统通知为后续增强。
+- 下载保存：Android 平台 Mygo 未实现下载（WebView 无 `DownloadListener`，`OnWillDownload` 不会被调用，见 §18.4）—— 需上游支持或另建通道；后台保活通知（Phase 2）为后续增强。
 - 可选服务端改动 `host.instanceId`；`?shell=1` 与 `__bridgeShellBack` 已随桥接层 **v0.3.80** 发布（`?shell=1` 见 `daf1a9c`，`__bridgeShellBack` 见 `0301b97`）；release keystore 签名与 `mygo publish` 未配置（当前 Release 构建使用 debug key）。

@@ -14,7 +14,9 @@ adb devices          # macOS 新终端 PATH 已含 adb；Windows 先 export PATH
 adb install -r build/android/cursor-bridge-0.1.0.apk
 ```
 
-- 模拟器（macOS 本机已建 AVD `cursor-bridge-api36`：API 36，arm64-v8a）：
+- 模拟器（macOS 本机已建 AVD `cursor-bridge-api36`：API 36，arm64-v8a；第二 AVD `cursor-bridge-api36-user` 可供窗口模式并存）：
+
+> 附加自测（2026-12-31）：设置页 →「发送测试通知」（首次弹通知权限 Allow 后通知栏出现「Cursor Bridge 通知测试」）；添加设备用 totp / key+totp 的 key 选「连接密钥」→ 保存时自动切到对应模式并提示（`totp_required` 自动切换）。
 
 ```sh
 emulator -avd cursor-bridge-api36

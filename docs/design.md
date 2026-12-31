@@ -1040,11 +1040,11 @@ cursor-bridge-app/
 | 页面与导航（设备/设置、列表、添加/编辑、设备页、设置） | ✅ | 实施偏差：按真机反馈移除顶部原生标题栏与 Material 底栏，改为自定义标题 + 紧凑标签栏 + 圆形 FAB；设备页根窗口全屏嵌入 WebView |
 | 添加设备：手填 URL、规范化、`/healthz`、`Auth`、`Overview` 验证、错误分类 | ✅ | 真机真实桥接（key 模式）通过；错误码单测覆盖 |
 | 添加设备：扫码（camera 插件） | 🟡 | 代码已接入（`plugins/camera` + `ParsePairingText` 纯地址/旧 `#k=` 解析单测）；真机相机扫码未验证 |
-| `totp_required` 自动切换认证模式表单 | 🟡 | 目前给出中文提示，未自动切换表单/保留已填 key |
+| `totp_required` 自动切换认证模式表单 | ✅ | 401 `totp_required`（带服务端 mode）时自动切到对应模式并保留已填凭据 + 提示；`totp_not_configured` 从「仅动态密码」切到「连接密钥 + 动态密码」；单测 + 模拟器实测（§18） |
 | 设备列表：名称/主机/地址、状态（在线/离线/需验证/限流）、运行中/等待输入、默认标记、下拉刷新、左滑编辑/删除、空态、摘要卡片 | ✅ | 真机验证（含隔离服务离线 502、在线、删除） |
 | 刷新策略：前台 15s、并发 4、ETag、429 退避、401/403 分类 | ✅ | `internal/app/status.go` 实现；单测 + 真机状态刷新 |
 | 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；无通知开关、无后台保活、无日志查看/导出 |
-| 前台提醒（§5.6 MVP 范围） | 🟡 | 列表卡片显示运行中/等待输入数量 + 轻提示；无系统本地通知、无跳转会话 |
+| 前台提醒（§5.6 MVP 范围） | ✅ | 列表卡片显示运行中/等待输入数量 + 轻提示；**等待输入时系统通知**（每设备一条，同 ID 更新；点击通知进入对应设备 / 冷启动待办）；设置页「发送测试通知」；Android 13+ 权限请求流程实测（§18）。后台保活通知仍为 Phase 2 |
 | 默认设备（用户追加需求） | ✅ | 编辑页开关、列表「默认」标记、冷启动直进 |
 
 ### 16.3 `bridgeclient`（§6）
@@ -1065,7 +1065,7 @@ cursor-bridge-app/
 | 回读/清除 WebView Cookie | 🟡 | Mygo Android 不支持 `mygo.Cookies.*` 且 Cookie 为 HttpOnly，Android 无法回读/删除；页面自登录的会话不落 Secret（设计已记录遗留），删除设备/清凭据无法清 WebView 内已有 Cookie |
 | `SetPermissionHandler`（仅本机 origin 麦克风/相机） | ✅ | 仅本机 origin 放行；语音麦克风真机验证（需 `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`）；页面内摄像头未单独验证 |
 | `OnWillNavigate` 限制 origin、`SetWindowOpenHandler` 拒绝 | ✅ | 防御性配置 |
-| `OnWillDownload` | 🟡 | 仅注册空回调，未保存下载/未验证 blob 下载 |
+| `OnWillDownload` | ⬜ | **Android 平台 Mygo 未实现下载**：WebView 无 `DownloadListener`，`DownloadStarted` 只有 darwin/linux 后端；`OnWillDownload` 空回调不会被调用（blob/data/https 下载均不落盘，实测 §18）。需给 Mygo 增加 Android 下载支持或 App 侧另建通道 |
 | 返回键/全面屏手势（`__bridgeShellBack` → 旧页 `history.state` 降级） | ✅ | 自动化走同一 `HostImpl.back` 路径验证弹窗→详情→首页→列表；模拟器手势导航（边缘滑动）实测弹窗→会话→首页→设备列表通过（§17） |
 | 键盘与安全区（中和 `env(safe-area-inset-*)`、底部输入卡片、编辑页滚动） | ✅ | 去双重留白、输入卡片与屏幕圆角贴合、编辑页可滚动；键盘弹起在 WebView 内的细节未专项复测 |
 | 页面弹窗/附件面板/语音/上传 | ✅ | 自绘覆盖层正常；语音录音→停止→转写填入输入框通过；图片/文件上传链路、系统照片选择器拉起通过；模拟器实测系统照片选择器 / 文件选择器真实手选返回 → 压缩上传 → 附件 ready（需 Mygo #4670 本地补丁，§17） |
@@ -1139,7 +1139,7 @@ cursor-bridge-app/
   1. ~~服务端 `__bridgeShellBack` 尚未提交/发版~~ → 已随桥接层 **v0.3.80** 发布（`0301b97` / tag `v0.3.80`），本机桥接已更新为 `0.3.80-hrc3pO`；旧版（<0.3.80）执行服务自动降级。
   2. 发布签名使用 debug key；上架/长期分发前需配置 `android.keystore` 并重新构建。
   3. 尚未实测项：相机扫码、写操作（发消息/停止/回答，避免影响真实会话）、WebView 内键盘弹起的极端场景。真实 TOTP/key+totp/恢复码登录、真实手选附件返回、全面屏手势返回、服务重启自动换 token、密钥禁用提示已由模拟器验收覆盖（§17）。
-  4. 下载保存（`OnWillDownload`）、`totp_required` 表单自动切换、系统通知（前台/后台）为后续增强。
+  4. 下载保存：Android 平台 Mygo 未实现下载（无 `DownloadListener`）；`totp_required` 自动切换与**前台等待输入系统通知**已在 §18 完成；后台保活通知仍为后续增强。
   5. Phase 2 后台通知 / Phase 3 打磨项（Deep link、instanceId、原生降级、iOS/桌面）未开始。
 
 ---
@@ -1180,3 +1180,39 @@ cursor-bridge-app/
 未验证/遗留：
 
 - 相机扫码（模拟器无真实摄像头画面）；写操作（发消息/停止/回答，避免触碰真实 Agent Host）；下载保存（`OnWillDownload` 空回调，属实现缺口）；WebView 内键盘弹起的极端场景。
+
+---
+
+## 18. 第二批增强与性能实测（2026-12-31 晚）
+
+### 18.1 totp_required 自动切换
+
+- 行为：添加/编辑设备选择「连接密钥」提交时，若该密钥是 totp / key+totp（服务端 401 `totp_required` + `mode`），表单自动切到该模式（「仅动态密码」或「连接密钥 + 动态密码」），保留已填的连接密钥，并提示「该连接密钥需要动态密码：请输入 6 位动态码（或一次性恢复码）后再次验证」。
+- 另一方向：选择「仅动态密码」且服务端没有启用的仅动态密码密钥（401 `totp_not_configured`）时，自动切到「连接密钥 + 动态密码」并提示。
+- 实现：`internal/app/editor.go` 纯函数 `autoSwitchAuthMode(mode, err)` + `doSubmit` 接线；`helpers_test.go` 单测。
+- 模拟器实测：隔离服务 `ek_testboth1` 的 key 用「连接密钥」提交 → 自动切「连接密钥 + 动态密码」、key 保留、提示出现 → 填正确动态码保存成功（新增「自动切换测试」设备）。
+
+### 18.2 等待输入系统通知（前台提醒）
+
+- 触发：状态刷新发现设备「等待输入」数量变化（`finishRefresh` 返回 waiting 变化）→ `notifyWaiting`：waiting>0 发/更新通知（ID `waiting-<设备ID>`，同 ID 替换，正文带数量），waiting==0 关闭通知；15s 轮询下仅变化时触发。
+- 点击：`mygo.App.OnNotificationClick` 在 `main.go` 的 `Run` 前注册 → `waiting-<id>` 进入该设备页（`openMachine`）；冷启动点击（Start 未完成）先记待办，Start 完成后打开（`pendingNotifyOpen`）。
+- 设置页新增「通知」区块 →「发送测试通知」按钮（首次触发 Android 13+ 通知权限请求）。
+- 验证（模拟器）：设置页点「发送测试通知」→ 系统权限弹窗（Allow / Don't allow）→ Allow → 通知栏出现「Cursor Bridge 通知测试」+ 正文（截图确认）；`dumpsys notification` 记录 `tag=test-notification channel=mygo`。单测覆盖通知文案、`finishRefresh` 的 waiting 变化判定（0→1 / 1→1 / 1→2 / 2→0 / -1）与点击待办。
+- 未验证：真实「等待输入」→ 通知 的端到端（需要本机 Agent Host 有挂起的 AskQuestion，避免扰动真实会话）；App 退到后台不刷新状态、不产生通知（Phase 2）。
+
+### 18.3 性能实测（模拟器，Android 16，debug 构建）
+
+- 冷启动：`am start -W`（force-stop 后，默认设备直进）TotalTime 1792 ms / WaitTime 1795 ms。
+- 内存（设备页 WebView 加载后）：TOTAL PSS 130,872 KB（≈128 MB）/ TOTAL RSS 268,752 KB；Java Heap 15 MB、Native Heap 23 MB；WebViews 1。
+- 备注：debug 构建带 automation / WebView 调试，Release 通常更小；未测 Release 与多页切换内存。
+
+### 18.4 下载能力结论（Android 平台缺口）
+
+- 实测：页面内 blob（`URL.createObjectURL` + `a.download`）、`data:`、同源 https 三种下载均不触发 `OnWillDownload`、不落盘（`files/Downloads` 目录都未创建）。
+- 根因：Mygo 的 Android 宿主 `WebWindow` 未调用 `WebView.setDownloadListener`；Go 侧 `DownloadStarted` 只有 darwin / linux 实现；`internal/mobile` 无下载 wire 消息。`OnWillDownload` 空回调在 Android 不会被调用。
+- 建议：给 Mygo 增加 Android 下载链路（`setDownloadListener` → wire 事件 → Go `DownloadStarted` + HTTP 下载落 `App.Path(PathDownloads)`；blob / data 需 JS 侧补齐）；或 App 侧经 PreloadScript 自建下载通道。期间在页面/文档说明「Android 下载暂不可用」。
+
+### 18.5 其他
+
+- 键盘残留观察项（§17）未改：Mygo Go API 无收起软键盘入口，`SurfaceWindow` 的 IME 控制不覆盖嵌入式 WebView。列为待办（可在 Mygo `WebWindow` 隐藏/销毁时 `hideSoftInputFromWindow`）。
+- 遗留/未做：下载（18.4）、后台通知 / 前台服务保活、SSE 客户端、`host.instanceId`、相机扫码（模拟器无摄像头）、写操作、release keystore、Deep link 等 Phase 3 项。
