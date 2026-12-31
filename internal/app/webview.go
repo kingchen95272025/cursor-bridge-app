@@ -62,8 +62,13 @@ func (a *App) openMachineTarget(id, conversationID string) {
 	}
 	target := bridgeclient.PageURLWithConversation(m.BaseURL, conversationID)
 	// The same device is already open: navigate that page in place instead of
-	// rebuilding the WebView.
+	// rebuilding the WebView. A notification whose target is already on screen
+	// (the same conversation, or the device home page for a multi-task live
+	// notification) must not reload the page.
 	if prev != nil && prev.id == id && prev.web != nil && !prev.web.IsDestroyed() {
+		if samePageTarget(prev.web.Page().URL(), conversationID) {
+			return
+		}
 		if err := prev.web.Page().LoadURL(target); err != nil {
 			a.flash("打开页面失败：" + err.Error())
 		}
@@ -277,6 +282,25 @@ func shellDeviceListScript() string {
 }
 
 // isShellDeviceListNav reports whether a main-frame navigation targets the
+// samePageTarget reports whether rawURL already shows the requested target:
+// the conversation detail when conversationID is set, or the device home page
+// (no conversation parameter) when conversationID is empty. A notification
+// tap that targets what is already on screen is a no-op instead of a reload.
+func samePageTarget(rawURL, conversationID string) bool {
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	current := strings.TrimSpace(u.Query().Get("conversation"))
+	if strings.TrimSpace(conversationID) == "" {
+		return current == ""
+	}
+	return current == strings.TrimSpace(conversationID)
+}
+
 // shell's "back to device list" sentinel on the machine's own origin.
 func isShellDeviceListNav(rawURL, origin string) bool {
 	if origin == "" || bridgeclient.OriginOf(rawURL) != origin {

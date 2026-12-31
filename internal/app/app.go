@@ -4,6 +4,7 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -149,13 +150,6 @@ func (a *App) Start() error {
 		Content:   ui.View(a.view),
 	})
 
-	// Open the default device right away when one is set and still exists.
-	if id := repo.DefaultID(); id != "" {
-		if _, ok := repo.Get(id); ok {
-			a.openMachine(id)
-		}
-	}
-
 	mygo.Power.OnSuspend(func() { a.suspended.Store(true) })
 	mygo.Power.OnResume(func() {
 		a.suspended.Store(false)
@@ -166,6 +160,12 @@ func (a *App) Start() error {
 
 	a.started.Store(true)
 	a.openPendingNotification()
+	// The default device is opened only after a real-time online probe: an
+	// online device goes straight to its remote-control home page; an offline
+	// one leaves the app on the device list.
+	if a.currentMachineID() == "" {
+		go a.autoOpenDefault()
+	}
 
 	go a.loop()
 	go a.notifyLoop()
@@ -173,6 +173,60 @@ func (a *App) Start() error {
 	a.startRefresh(true)
 	a.startNotifyPoll()
 	return nil
+}
+
+// defaultProbeTimeout bounds the real-time online check of the default device
+// done at launch: a device that does not answer in time stays on the list.
+const defaultProbeTimeout = 6 * time.Second
+
+// currentMachineID returns the id of the device page currently open, "" when
+// the app shows the device list.
+func (a *App) currentMachineID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.machineView == nil {
+		return ""
+	}
+	return a.machineView.id
+}
+
+// autoOpenDefault opens the default device's remote-control home page when a
+// real-time Overview probe reports it online. A default device that is not
+// online (or does not answer) leaves the app on the device list.
+func (a *App) autoOpenDefault() {
+	a.mu.Lock()
+	repo := a.repo
+	home := a.home
+	a.mu.Unlock()
+	if repo == nil || home == nil {
+		return
+	}
+	id := repo.DefaultID()
+	if id == "" {
+		return
+	}
+	m, ok := repo.Get(id)
+	if !ok {
+		return
+	}
+	a.mu.Lock()
+	rt := a.ensureRuntimeLocked(m)
+	a.mu.Unlock()
+	if rt == nil || rt.client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultProbeTimeout)
+	defer cancel()
+	if _, err := rt.client.Overview(ctx, ""); err != nil {
+		return
+	}
+	// 探测期间用户可能已打开其他设备/通知会话：不覆盖用户的页面。
+	home.Update(func() {
+		if a.currentMachineID() != "" {
+			return
+		}
+		a.openMachine(id)
+	})
 }
 
 // loop refreshes machine status periodically while the app is in the

@@ -1433,3 +1433,48 @@ cursor-bridge-app/
   - 关闭开关 → 1.2 秒内 live 通知消失（不等轮询）；重新打开 → 7 秒内恢复；
   - 保活开 + 后台：改状态后 8 秒内正文更新；保活关 + 后台：12 秒不更新，回前台 2.5 秒内恢复更新。
 - 观察/未覆盖：`FLAG_PROMOTED_ONGOING` 未置位（API 36.0 无提升管线，预期；真机状态栏胶囊需 Android 16 QPR1+ / ColorOS 16 验证）；模拟器上 ongoing 通知不可滑动清除，划掉抑制未做端到端验证（由 `TestReconcileLiveLifecycle` 覆盖）。
+
+---
+
+## 25. 交互细节优化（0.2.6，2027-01-01）
+
+### 25.1 默认设备冷启动实时探测
+
+- 冷启动不再无条件打开默认设备：`Start()` 先处理通知冷启动目标；无通知目标时后台执行 `autoOpenDefault()`——对默认设备发起一次实时 `Overview` 请求（不带 ETag，超时 6 秒 `defaultProbeTimeout`）。
+- 探测成功（真实在线）→ 回到主线程检查当前未打开任何设备页（用户在探测期间已手动操作则不覆盖）→ `openMachine(id)` 进入远程控制页首页（`?shell=1`，不带 `conversation`）。
+- 探测失败 / 超时 / 需要认证 → 停留在设备列表（首页），状态由常规刷新继续更新。
+- 热恢复（进程存活、从后台回前台）保持当前页面，不重新触发自动进入。
+
+### 25.2 通知跳转同页面不重载
+
+- `openMachineTarget(id, conversationID)` 在同设备 WebView 已打开时读取 `Page().URL()`：`samePageTarget(url, conversationID)` 比较 URL 的 `conversation` 参数——目标会话就是当前打开的会话（或目标为设备页首页且当前 URL 无 `conversation` 参数，如多任务实况通知）→ 直接返回，不调用 `LoadURL`；目标不同才加载新地址。
+- 页面内导航（`history.replaceState`）会同步 `conversation` 参数，因此判断与屏幕内容一致；草稿态不带 `conversation` 参数，仍会正常加载目标会话。
+
+### 25.3 编辑设备非认证字段本地保存
+
+- 编辑已有设备时，若归一化后地址与认证方式均未变、未填写连接密钥 / 动态密码，且设备已有保存的凭据（连接密钥或 Cookie）→ 本地直接保存（`doLocalSave`）：沿用原 `AuthMode`、密钥、Cookie、Host/状态字段，仅更新名称 / 平台 / 地址（未变）/ 图标 / 默认设备标记；不联网验证、不提示补填凭据。
+- 其余情况（改了地址、切换认证方式、填了新密钥或动态密码、或设备没有任何已保存凭据）→ 走原有完整验证流程。
+- 判定逻辑抽为 `localOnlyEdit(mode, norm)`、字段应用抽为 `localEditMachine(...)`，便于单测。
+
+### 25.4 扫码独立全屏页面
+
+- 点击「扫码添加」不再在表单卡片内嵌相机小窗：创建独立 Push 页面「扫码添加」（`scanView`：相机预览 `ui.WebView(c, cam).Fill()` 铺满内容区 + 顶部提示条「把电脑控制台的二维码对准相机」+ 底部全宽「取消扫码」按钮），`camera.New` 绑定该扫码窗口。
+- 系统返回键 / 返回箭头由 Push 栈弹回编辑页（`OnClosed` 复位相机与状态）；「取消扫码」按钮与识别成功同样关闭扫码页并回到编辑页（表单内容保留）；识别成功回填地址（及旧 `#k=` 密钥）。
+- 实现取舍：Push 窗口的系统返回由原生导航栈优先处理（`Navigation.back()`），`OverlayShortcut(KeyBack)` 无法在编辑页叠加层里拦截，因此采用独立扫码页；扫码页关闭用 `OnClosed` 注册清理（系统弹栈不触发 `OnClose`）。
+- 编辑窗口同时注册 `OnClosed` 清理（`closed` 标记与扫码清理），系统弹栈关闭编辑器时同样释放相机。
+
+### 25.5 测试
+
+- `helpers_test.go`：`TestLocalOnlyEdit`（仅改名称本地保存、填写动态码/密钥走验证、地址或认证方式变更走验证、无凭据设备必须验证、仅动态密码 + Cookie 可本地保存、新建设备不走本地方案）、`TestLocalEditMachineKeepsCredentialsAndStatus`（只应用非认证字段，认证方式 / Host / 状态保留）。
+- `webview_test.go`：`TestSamePageTarget`（同会话、不同会话、无 conversation 参数、首页目标、空值、非法 URL）。
+- `go test ./...` 全部通过。
+
+### 25.6 模拟器验收（2027-01-01，macOS + `cursor-bridge-api36` arm64 模拟器，debug APK）
+
+- 后端：隔离执行服务 `test/tmp/home`（`batch1-harness.mjs`，端口 13591）+ `tunnel-test` 测试隧道；设备以 `tunnel-test` 域名 + 连接密钥模式添加并在线。
+- 通过项：
+  - 在线冷启动（force-stop 后 `am start`）→ 直接进入设备远程控制页首页；停掉隔离服务后冷启动 → 停留在设备列表（设备显示离线）；
+  - 编辑设备连接密钥留空仅改名称 → 保存成功（不提示请输入连接密钥），列表显示新名称且仍在线；
+  - 通知跳转（`am start --es mygo.notification`，与通知点击同一处理链路）：打开 conv-live 后注入页面标记 → 同会话通知 → 标记保留、URL 不变（不重载）；换 conv-mixed 通知 → 页面重载并切到目标会话；
+  - 扫码：点击「扫码添加」→ 首次相机权限弹窗 → 允许后进入独立全屏「扫码添加」页面（提示条 + 相机预览铺满 + 取消扫码按钮）；系统返回 → 回编辑页且表单保留；再次扫码可正常重开；点击「取消扫码」→ 回编辑页。
+- 未覆盖：二维码识别成功回调（模拟器无真实摄像头画面）；下拉通知栏真实点击（本次模拟器上观察到一次未携带 extra 的 LAUNCHER 启动，跳转逻辑以上述等价 intent 路径验证）。

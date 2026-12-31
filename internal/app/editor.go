@@ -101,6 +101,7 @@ type editor struct {
 
 	scanning bool
 	cam      *camera.Camera
+	scanWin  *mygo.Window
 	camErr   string
 }
 
@@ -143,6 +144,10 @@ func (a *App) openEditor(editID string) {
 		Content: ui.View(e.view),
 	})
 	e.win.OnClose(func(ev *mygo.CloseEvent) {
+		e.closed.Store(true)
+		e.stopScanNoUpdate()
+	})
+	e.win.OnClosed(func() {
 		e.closed.Store(true)
 		e.stopScanNoUpdate()
 	})
@@ -206,26 +211,14 @@ func (e *editor) view(c *ui.Context) {
 					})
 					ui.Column(c).Padding(12, 14).Gap(10).Children(func() {
 						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-							if e.scanning {
-								if ui.Button(c, "取消扫码").Label("取消扫码").Clicked() {
-									e.stopScan()
-								}
-								ui.Text(c, "把电脑控制台的二维码对准相机").FontSize(12).TextColor(t.TextMuted)
-							} else {
-								if ui.Button(c, "扫码添加").Label("扫描二维码").Clicked() {
-									e.startScan()
-								}
-								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-									ui.Text(c, "扫描控制台二维码").FontSize(13)
-									ui.Text(c, "二维码与链接不含密钥").FontSize(11).TextColor(t.TextMuted)
-								})
+							if ui.Button(c, "扫码添加").Label("扫描二维码").Clicked() {
+								e.startScan()
 							}
-						})
-						if e.scanning && e.cam != nil {
-							ui.Box(c).Height(220).FillWidth().Radius(12).Clip().Children(func() {
-								ui.WebView(c, e.cam).Fill()
+							ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+								ui.Text(c, "扫描控制台二维码").FontSize(13)
+								ui.Text(c, "扫码全屏打开相机，识别后自动回填地址").FontSize(11).TextColor(t.TextMuted)
 							})
-						}
+						})
 						if e.camErr != "" {
 							ui.Text(c, e.camErr).FontSize(12).TextColor(t.Warning)
 						}
@@ -302,6 +295,31 @@ func (e *editor) view(c *ui.Context) {
 					e.close()
 				}
 			})
+		})
+	})
+}
+
+// scanView is the full-screen QR scanner page pushed over the editor: the
+// camera preview fills the page, with a hint banner on top and a cancel
+// button at the bottom. The system back gesture / back arrow pops this page
+// (its OnClose stops the camera) and returns to the editor with the form
+// intact.
+func (e *editor) scanView(c *ui.Context) {
+	ui.Box(c).Fill().Children(func() {
+		if e.cam != nil {
+			ui.WebView(c, e.cam).Fill()
+		}
+	})
+	ui.Overlay(c, func() {
+		ui.Row(c).Absolute().Top(14).Left(14).Right(14).Children(func() {
+			ui.Row(c).FillWidth().Padding(12, 14).Radius(14).Background(ui.RGB(16, 18, 23).Alpha(0.78)).Children(func() {
+				ui.Text(c, "把电脑控制台的二维码对准相机").FontSize(13).FontWeight(600).TextColor(ui.RGB(255, 255, 255))
+			})
+		})
+		ui.Row(c).Absolute().Bottom(24).Left(16).Right(16).Children(func() {
+			if ui.Button(c, "取消扫码").Label("取消扫码").FillWidth().Height(48).Clicked() {
+				go e.stopScan()
+			}
 		})
 	})
 }
@@ -490,11 +508,18 @@ func (e *editor) startScan() {
 	}
 	e.camErr = ""
 	allowHTTP := allowHTTP()
-	cam, err := camera.New(e.win, camera.Options{OnCode: func(code camera.Code) {
+	// 独立的全屏扫码页面：相机预览铺满页面，系统返回键/返回箭头只关闭扫码页。
+	scanWin := mygo.NewWindow(mygo.WindowOptions{
+		Title:   "扫码添加",
+		Hidden:  true,
+		Content: ui.View(e.scanView),
+	})
+	cam, err := camera.New(scanWin, camera.Options{OnCode: func(code camera.Code) {
 		base, key, ok := ParsePairingText(code.Text, allowHTTP)
 		e.uiUpdate(func() {
 			if !ok {
 				e.camErr = "二维码内容不是有效的设备地址"
+				e.stopScan()
 				return
 			}
 			e.url = base
@@ -508,15 +533,27 @@ func (e *editor) startScan() {
 		})
 	}})
 	if err != nil {
+		scanWin.Close()
 		e.camErr = "无法打开相机（" + err.Error() + "）；可手动输入地址或从控制台复制链接"
 		return
 	}
 	e.cam = cam
 	e.scanning = true
+	e.scanWin = scanWin
+	// The scanner page closed by the system back gesture / back arrow (a stack
+	// pop, not a Close() request): stop the camera and return to the editor
+	// with the form intact.
+	scanWin.OnClosed(func() {
+		e.scanWindowClosed()
+	})
+	e.win.Push(scanWin)
 }
 
-func (e *editor) stopScan() {
+// scanWindowClosed cleans up after the scanner page closed on its own (back
+// gesture / back arrow). It must not close the window again.
+func (e *editor) scanWindowClosed() {
 	e.scanning = false
+	e.scanWin = nil
 	if e.cam != nil {
 		cam := e.cam
 		e.cam = nil
@@ -524,10 +561,28 @@ func (e *editor) stopScan() {
 	}
 }
 
-// stopScanNoUpdate is called from OnClose (during window close): destroy the
-// camera without touching UI state.
+func (e *editor) stopScan() {
+	e.scanning = false
+	if win := e.scanWin; win != nil {
+		e.scanWin = nil
+		win.Close()
+	}
+	if e.cam != nil {
+		cam := e.cam
+		e.cam = nil
+		cam.Destroy()
+	}
+}
+
+// stopScanNoUpdate is called from OnClose (during the editor window close):
+// close the scanner page if it is still open and destroy the camera without
+// touching UI state.
 func (e *editor) stopScanNoUpdate() {
 	e.scanning = false
+	if win := e.scanWin; win != nil {
+		e.scanWin = nil
+		win.Close()
+	}
 	if e.cam != nil {
 		cam := e.cam
 		e.cam = nil
@@ -550,12 +605,27 @@ func (e *editor) submit() {
 	}
 	e.err = ""
 	e.info = ""
-	mode := e.mode()
-	if strings.TrimSpace(e.url) == "" {
+	rawURL := strings.TrimSpace(e.url)
+	if rawURL == "" {
 		e.err = "请输入设备地址"
 		return
 	}
+	mode := e.mode()
+	norm, nerr := bridgeclient.NormalizeBaseURL(rawURL, allowHTTP())
+	if nerr != nil {
+		e.err = nerr.Error()
+		return
+	}
 	key := strings.TrimSpace(e.key)
+	totp := strings.TrimSpace(e.totp)
+	// 编辑设备时只改名称、平台、图标、默认设备等非认证字段：直接本地保存，
+	// 沿用已保存的连接密钥 / 会话 Cookie / 认证方式，不再验证，也不提示补填凭据。
+	if e.localOnlyEdit(mode, norm) {
+		e.busy = true
+		e.info = "正在保存…"
+		go e.doLocalSave(norm)
+		return
+	}
 	effKey := key
 	if effKey == "" && e.hasExisting && e.existing.AuthMode.NeedsKey() {
 		effKey = e.existingKey
@@ -564,12 +634,11 @@ func (e *editor) submit() {
 		e.err = "请输入连接密钥"
 		return
 	}
-	totp := strings.TrimSpace(e.totp)
 	if mode.NeedsTOTP() && totp == "" {
 		// Only a reused cookie for the same origin can skip the code; if the
 		// address changed or there is no cookie, ask for it now.
 		canReuse := e.hasExisting && e.hasCookie && !e.existingCk.Expired(time.Now()) &&
-			e.existingCk.Origin == bridgeclient.OriginOf(strings.TrimSpace(e.url)) &&
+			e.existingCk.Origin == bridgeclient.OriginOf(norm) &&
 			e.existingCk.Origin == bridgeclient.OriginOf(e.existing.BaseURL)
 		if !canReuse {
 			e.err = "请输入 6 位动态密码（或恢复码）"
@@ -579,7 +648,7 @@ func (e *editor) submit() {
 	in := editorInput{
 		editID:      e.editID,
 		label:       e.label,
-		baseURL:     e.url,
+		baseURL:     rawURL,
 		mode:        mode,
 		platform:    platformFromLabel(e.platformCh),
 		logoBytes:   e.logoBytes,
@@ -598,6 +667,92 @@ func (e *editor) submit() {
 	e.busy = true
 	e.info = "正在验证并保存…"
 	go e.doSubmit(in)
+}
+
+// localOnlyEdit reports whether the edit form only changes non-auth fields of
+// an existing device: the normalized address and auth mode are unchanged, no
+// new key or dynamic code was typed, and the device already has saved
+// credentials. Such edits save locally without re-validating the login.
+func (e *editor) localOnlyEdit(mode bridgeclient.AuthMode, norm string) bool {
+	if !e.hasExisting || e.existing.AuthMode != mode || e.existing.BaseURL != norm {
+		return false
+	}
+	if strings.TrimSpace(e.key) != "" || strings.TrimSpace(e.totp) != "" {
+		return false
+	}
+	return e.existingKey != "" || e.hasCookie
+}
+
+// localEditMachine applies the non-auth fields of the edit form to a saved
+// device: label, platform and normalized address. Credentials and host/status
+// fields are left untouched (key and cookie live in the secret store).
+func localEditMachine(m profiles.Machine, label, platform, norm string) profiles.Machine {
+	m.Label = strings.TrimSpace(label)
+	m.BaseURL = norm
+	m.Platform = platform
+	return m
+}
+
+// doLocalSave persists non-auth field edits (label / platform / logo / default
+// flag) of an existing device without a network round trip. The saved
+// connection key, session cookie, auth mode and host/status info are kept, so
+// editing a device never asks to re-enter the key or the dynamic code.
+func (e *editor) doLocalSave(norm string) {
+	if e.closed.Load() {
+		return
+	}
+	e.win.Update(func() {
+		if e.closed.Load() {
+			return
+		}
+		a := e.app
+		a.mu.Lock()
+		repo := a.repo
+		a.mu.Unlock()
+		if repo == nil {
+			e.busy = false
+			e.info = ""
+			e.err = "本地存储不可用"
+			return
+		}
+		existing, ok := repo.Get(e.editID)
+		if !ok {
+			e.busy = false
+			e.info = ""
+			e.err = "设备不存在"
+			return
+		}
+		m := localEditMachine(existing, e.label, platformFromLabel(e.platformCh), norm)
+		if err := repo.Update(m); err != nil {
+			e.busy = false
+			e.info = ""
+			e.err = "保存失败：" + err.Error()
+			return
+		}
+		if e.setDefault {
+			_ = repo.SetDefaultID(m.ID)
+		} else if repo.DefaultID() == m.ID {
+			_ = repo.SetDefaultID("")
+		}
+		switch {
+		case e.logoChanged && len(e.logoBytes) > 0:
+			if err := a.setMachineLogo(m.ID, e.logoBytes); err != nil {
+				a.flash("保存设备图标失败：" + err.Error())
+			}
+		case e.logoCleared:
+			a.removeMachineLogo(m.ID)
+		}
+		a.replaceRuntime(m)
+		e.busy = false
+		e.info = ""
+		e.err = ""
+		e.closed.Store(true)
+		e.win.Close()
+		if a.home != nil {
+			a.home.Update(func() {})
+		}
+		a.startRefresh(false)
+	})
 }
 
 func (e *editor) uiUpdate(fn func()) {

@@ -148,3 +148,94 @@ func TestAutoSwitchAuthMode(t *testing.T) {
 		t.Error("missing mode should not switch")
 	}
 }
+
+func TestLocalOnlyEdit(t *testing.T) {
+	existing := profiles.Machine{
+		ID:         "m1",
+		BaseURL:    "https://cursor.example.com",
+		AuthMode:   bridgeclient.AuthKeyTOTP,
+		Label:      "旧名字",
+		HostName:   "host",
+		LastStatus: profiles.StatusNeedsAuth,
+	}
+	base := func() editor {
+		return editor{
+			editID:      existing.ID,
+			hasExisting: true,
+			existing:    existing,
+			existingKey: "saved_key",
+			hasCookie:   false,
+			url:         existing.BaseURL,
+			modeCh:      labelForMode(existing.AuthMode),
+			label:       "新名字",
+			platformCh:  platformLabels[0],
+		}
+	}
+	// 只改名称：地址/模式未变、未输入凭据 → 本地保存（无需动态密码）
+	if e := base(); !e.localOnlyEdit(e.mode(), existing.BaseURL) {
+		t.Fatal("label-only edit of a device with a saved key should save locally")
+	}
+	// 填写了动态密码：走验证流程
+	e := base()
+	e.totp = "123456"
+	if e.localOnlyEdit(e.mode(), existing.BaseURL) {
+		t.Fatal("typing a dynamic code must go through validation")
+	}
+	// 填写了连接密钥
+	e = base()
+	e.key = "new_key"
+	if e.localOnlyEdit(e.mode(), existing.BaseURL) {
+		t.Fatal("typing a new key must go through validation")
+	}
+	// 改了地址
+	e = base()
+	if e.localOnlyEdit(e.mode(), "https://other.example.com") {
+		t.Fatal("address change must go through validation")
+	}
+	// 改了认证方式
+	e = base()
+	if e.localOnlyEdit(bridgeclient.AuthKey, existing.BaseURL) {
+		t.Fatal("auth mode change must go through validation")
+	}
+	// 设备没有任何已保存凭据（清除了凭据）：必须重新验证
+	e = base()
+	e.existingKey = ""
+	if e.localOnlyEdit(e.mode(), existing.BaseURL) {
+		t.Fatal("a device without saved credentials must be validated")
+	}
+	// 仅动态密码设备、只有 cookie：允许本地保存
+	e = base()
+	e.existingKey = ""
+	e.hasCookie = true
+	if !e.localOnlyEdit(e.mode(), existing.BaseURL) {
+		t.Fatal("a totp device with a saved cookie should save label-only edits locally")
+	}
+	// 新建设备不走本地保存
+	e = base()
+	e.hasExisting = false
+	if e.localOnlyEdit(e.mode(), existing.BaseURL) {
+		t.Fatal("a new device must never take the local-only path")
+	}
+}
+
+func TestLocalEditMachineKeepsCredentialsAndStatus(t *testing.T) {
+	saved := profiles.Machine{
+		ID:         "m1",
+		Label:      "旧名字",
+		BaseURL:    "https://cursor.example.com",
+		AuthMode:   bridgeclient.AuthKeyTOTP,
+		Platform:   profiles.PlatformMac,
+		HostName:   "host",
+		HostSystem: "macOS",
+		LastStatus: profiles.StatusNeedsAuth,
+		LastError:  "需要动态密码",
+	}
+	got := localEditMachine(saved, "  新名字  ", profiles.PlatformWindows, "https://cursor.example.com")
+	if got.Label != "新名字" || got.Platform != profiles.PlatformWindows {
+		t.Fatalf("non-auth fields not applied: %+v", got)
+	}
+	if got.BaseURL != saved.BaseURL || got.AuthMode != saved.AuthMode || got.HostName != saved.HostName ||
+		got.LastStatus != saved.LastStatus || got.LastError != saved.LastError {
+		t.Fatalf("credentials/status fields changed: %+v", got)
+	}
+}

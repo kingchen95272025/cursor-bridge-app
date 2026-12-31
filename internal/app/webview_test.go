@@ -41,3 +41,26 @@ func TestIsShellDeviceListNav(t *testing.T) {
 		t.Error("empty origin must never match the sentinel")
 	}
 }
+
+func TestSamePageTarget(t *testing.T) {
+	cases := []struct {
+		url  string
+		id   string
+		want bool
+	}{
+		{"https://cursor.example.com/?shell=1&conversation=conv-1", "conv-1", true},
+		{"https://cursor.example.com/?shell=1&conversation=conv-1&theme=dark", "conv-1", true},
+		{"https://cursor.example.com/?shell=1&conversation=conv-2", "conv-1", false},
+		{"https://cursor.example.com/?shell=1", "conv-1", false},
+		{"https://cursor.example.com/?shell=1&conversation=conv-1", "", false},
+		{"https://cursor.example.com/?shell=1", "", true},
+		{"", "", false},
+		{"", "conv-1", false},
+		{"not a url", "conv-1", false},
+	}
+	for _, tc := range cases {
+		if got := samePageTarget(tc.url, tc.id); got != tc.want {
+			t.Errorf("sameConversationURL(%q, %q) = %v, want %v", tc.url, tc.id, got, tc.want)
+		}
+	}
+}
