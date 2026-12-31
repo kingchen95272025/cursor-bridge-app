@@ -1212,7 +1212,13 @@ cursor-bridge-app/
 - 根因：Mygo 的 Android 宿主 `WebWindow` 未调用 `WebView.setDownloadListener`；Go 侧 `DownloadStarted` 只有 darwin / linux 实现；`internal/mobile` 无下载 wire 消息。`OnWillDownload` 空回调在 Android 不会被调用。
 - 建议：给 Mygo 增加 Android 下载链路（`setDownloadListener` → wire 事件 → Go `DownloadStarted` + HTTP 下载落 `App.Path(PathDownloads)`；blob / data 需 JS 侧补齐）；或 App 侧经 PreloadScript 自建下载通道。期间在页面/文档说明「Android 下载暂不可用」。
 
-### 18.5 其他
+### 18.5 清除凭据与重新验证（续验收）
+
+- 设置页 →「清除全部已保存凭据」→ 确认弹窗「清除」→ 提示「已清除全部保存的凭据」；刷新后各设备变「登录已失效，请重新验证（输入连接密钥或动态密码）」/「连接密钥无效或已失效…」/「尝试过于频繁，请 N 秒后再试」（清凭据后每 15s 轮询连续 401 触发防爆破限流，属正常保护；正确 key 不受限），摘要「全部离线」。
+- 编辑「测试机」→ 填回连接密钥 → 保存修改 → 恢复在线（摘要「1 在线」）。
+- 观察：清除后 <15s 列表可能短暂显示旧「在线」摘要，下一轮刷新纠正。
+
+### 18.6 其他
 
 - 键盘残留观察项（§17）未改：Mygo Go API 无收起软键盘入口，`SurfaceWindow` 的 IME 控制不覆盖嵌入式 WebView。列为待办（可在 Mygo `WebWindow` 隐藏/销毁时 `hideSoftInputFromWindow`）。
 - 遗留/未做：下载（18.4）、后台通知 / 前台服务保活、SSE 客户端、`host.instanceId`、相机扫码（模拟器无摄像头）、写操作、release keystore、Deep link 等 Phase 3 项。
