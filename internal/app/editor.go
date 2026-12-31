@@ -78,6 +78,7 @@ type editor struct {
 	hasCookie   bool
 	setDefault  bool
 
+	bg   string // last window background set for this editor window
 	busy bool
 	err  string
 	info string
@@ -135,112 +136,150 @@ func (e *editor) mode() bridgeclient.AuthMode { return modeFromLabel(e.modeCh) }
 
 func formField(c *ui.Context, label string, build func() ui.Element) {
 	t := c.Theme()
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(13).TextColor(t.TextMuted)
+	ui.Column(c).Padding(12, 14).Gap(6).Children(func() {
+		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(t.TextMuted)
 		build()
 	})
 }
 
+// formCard is a rounded white card holding form rows; a hairline separates
+// its direct children.
+func formCard(c *ui.Context, build func()) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Background(t.Surface).Radius(16).Border(1, t.Border).
+		Clip().Dividers(0.5, t.Border).Children(build)
+}
+
+func formSection(c *ui.Context, title string) {
+	t := c.Theme()
+	ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(t.TextMuted).Padding(2, 4, 0, 4)
+}
+
 func (e *editor) view(c *ui.Context) {
 	t := c.Theme()
+	bg := pageBackgroundForTheme(t.Dark)
+	if e.bg != bg {
+		e.bg = bg
+		if e.win != nil {
+			_ = e.win.SetBackgroundColor(bg)
+		}
+	}
+	th := *t
+	th.Background = ui.Hex(bg)
+	c.SetTheme(&th)
+	t = c.Theme()
 	mode := e.mode()
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).Fill().Background(ui.Hex(bg)).Children(func() {
 		ui.Scroll(c).Fill().Children(func() {
 			// Extra bottom padding keeps the action buttons reachable above the
 			// on-screen keyboard (the page scrolls).
-			ui.Column(c).Padding(16, 16, 140, 16).Gap(14).Children(func() {
-				formField(c, "名称（可选）", func() ui.Element {
-					return ui.TextInput(c, &e.label).Placeholder("如：书房电脑").Label("名称").Autocorrect(false)
-				})
-
-				formField(c, "设备地址（HTTPS）", func() ui.Element {
-					return ui.TextInput(c, &e.url).Placeholder("https://cursor.example.com").Label("设备地址").
-						Keyboard(ui.KeyboardURL).Autocorrect(false).Capitalize(ui.CapitalizeNone).ReturnKey(ui.ReturnGo)
-				})
-				ui.Text(c, "地址来自电脑控制台「远程控制」卡片（固定域名或快速隧道）；二维码与链接不含密钥。").FontSize(12).TextColor(t.TextMuted)
-
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					if e.scanning {
-						if ui.Button(c, "取消扫码").Label("取消扫码").Clicked() {
-							e.stopScan()
+			ui.Column(c).Padding(10, 16, 140, 16).Gap(12).Children(func() {
+				formSection(c, "设备信息")
+				formCard(c, func() {
+					formField(c, "名称（可选）", func() ui.Element {
+						return ui.TextInput(c, &e.label).Placeholder("如：书房电脑").Label("名称").Autocorrect(false)
+					})
+					formField(c, "设备地址（HTTPS）", func() ui.Element {
+						return ui.TextInput(c, &e.url).Placeholder("https://cursor.example.com").Label("设备地址").
+							Keyboard(ui.KeyboardURL).Autocorrect(false).Capitalize(ui.CapitalizeNone).ReturnKey(ui.ReturnGo)
+					})
+					ui.Column(c).Padding(12, 14).Gap(10).Children(func() {
+						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+							if e.scanning {
+								if ui.Button(c, "取消扫码").Label("取消扫码").Clicked() {
+									e.stopScan()
+								}
+								ui.Text(c, "把电脑控制台的二维码对准相机").FontSize(12).TextColor(t.TextMuted)
+							} else {
+								if ui.Button(c, "扫码添加").Label("扫描二维码").Clicked() {
+									e.startScan()
+								}
+								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+									ui.Text(c, "扫描控制台二维码").FontSize(13)
+									ui.Text(c, "二维码与链接不含密钥").FontSize(11).TextColor(t.TextMuted)
+								})
+							}
+						})
+						if e.scanning && e.cam != nil {
+							ui.Box(c).Height(220).FillWidth().Radius(12).Clip().Children(func() {
+								ui.WebView(c, e.cam).Fill()
+							})
 						}
-						ui.Text(c, "把电脑控制台的二维码对准相机").FontSize(12).TextColor(t.TextMuted)
-					} else {
-						if ui.Button(c, "扫码添加").Label("扫描二维码").Clicked() {
-							e.startScan()
+						if e.camErr != "" {
+							ui.Text(c, e.camErr).FontSize(12).TextColor(t.Warning)
 						}
-						ui.Text(c, "扫描控制台「手机扫码访问」二维码").FontSize(12).TextColor(t.TextMuted)
-					}
-				})
-				if e.scanning && e.cam != nil {
-					ui.Box(c).Height(240).FillWidth().Radius(12).Clip().Children(func() {
-						ui.WebView(c, e.cam).Fill()
+						ui.Text(c, "地址来自电脑控制台「远程控制」卡片（固定域名或快速隧道）；二维码与链接不含密钥。").FontSize(12).TextColor(t.TextMuted)
 					})
-				}
-				if e.camErr != "" {
-					ui.Text(c, e.camErr).FontSize(12).TextColor(t.Warning)
-				}
-
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, "认证方式").FontSize(13).TextColor(t.TextMuted)
-					ui.Select(c, &e.modeCh, authModeLabels).Label("认证方式")
 				})
 
-				if mode.NeedsKey() {
-					ph := "在电脑控制台「连接密钥」中复制"
-					if e.hasExisting && e.existingKey != "" {
-						ph = "留空则沿用已保存的连接密钥"
-					}
-					formField(c, "连接密钥", func() ui.Element {
-						return ui.TextInput(c, &e.key).Placeholder(ph).Label("连接密钥").
-							Autocorrect(false).Capitalize(ui.CapitalizeNone)
+				formSection(c, "认证")
+				formCard(c, func() {
+					ui.Column(c).Padding(12, 14).Gap(6).Children(func() {
+						ui.Text(c, "认证方式").FontSize(12).FontWeight(600).TextColor(t.TextMuted)
+						ui.Select(c, &e.modeCh, authModeLabels).Label("认证方式")
 					})
-				}
-				if mode.NeedsTOTP() {
-					ph := "6 位动态码，或一次性恢复码"
-					if e.hasExisting && e.hasCookie {
-						ph = "留空则沿用已保存的登录会话；需要时输入 6 位动态码"
+					if mode.NeedsKey() {
+						ph := "在电脑控制台「连接密钥」中复制"
+						if e.hasExisting && e.existingKey != "" {
+							ph = "留空则沿用已保存的连接密钥"
+						}
+						formField(c, "连接密钥", func() ui.Element {
+							return ui.TextInput(c, &e.key).Placeholder(ph).Label("连接密钥").
+								Autocorrect(false).Capitalize(ui.CapitalizeNone)
+						})
 					}
-					formField(c, "动态密码", func() ui.Element {
-						return ui.TextInput(c, &e.totp).Placeholder(ph).Label("动态密码").
-							Autocorrect(false).Capitalize(ui.CapitalizeNone)
-					})
-					ui.Text(c, "动态码由 Authenticator App 每 30 秒生成；无法获取时可用绑定动态密码时保存的一次性恢复码。").FontSize(12).TextColor(t.TextMuted)
-				}
-				if e.hasExisting {
-					ui.Text(c, "编辑时留空的凭据会沿用已保存值；修改地址后旧会话 Cookie 失效，需要重新验证。").FontSize(12).TextColor(t.TextMuted)
-				}
+					if mode.NeedsTOTP() {
+						ph := "6 位动态码，或一次性恢复码"
+						if e.hasExisting && e.hasCookie {
+							ph = "留空则沿用已保存的登录会话；需要时输入 6 位动态码"
+						}
+						ui.Column(c).Padding(12, 14).Gap(6).Children(func() {
+							ui.Text(c, "动态密码").FontSize(12).FontWeight(600).TextColor(t.TextMuted)
+							ui.TextInput(c, &e.totp).Placeholder(ph).Label("动态密码").
+								Autocorrect(false).Capitalize(ui.CapitalizeNone)
+							ui.Text(c, "动态码由 Authenticator App 每 30 秒生成；无法获取时可用绑定动态密码时保存的一次性恢复码。").FontSize(12).TextColor(t.TextMuted)
+						})
+					}
+					if e.hasExisting {
+						ui.Column(c).Padding(12, 14).Children(func() {
+							ui.Text(c, "编辑时留空的凭据会沿用已保存值；修改地址后旧会话 Cookie 失效，需要重新验证。").FontSize(12).TextColor(t.TextMuted)
+						})
+					}
+				})
 
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-						ui.Text(c, "设为默认设备").FontSize(14)
-						ui.Text(c, "打开 App 时直接进入此设备").FontSize(12).TextColor(t.TextMuted)
+				formSection(c, "启动")
+				formCard(c, func() {
+					ui.Row(c).FillWidth().Padding(12, 14).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+							ui.Text(c, "设为默认设备").FontSize(14)
+							ui.Text(c, "打开 App 时直接进入此设备").FontSize(12).TextColor(t.TextMuted)
+						})
+						ui.Switch(c, &e.setDefault).Label("设为默认设备")
 					})
-					ui.Switch(c, &e.setDefault).Label("设为默认设备")
 				})
 
 				if e.err != "" {
-					ui.Text(c, e.err).FontSize(13).TextColor(t.Danger)
+					ui.Row(c).FillWidth().Padding(10, 12).Radius(12).Background(t.Danger.Alpha(0.10)).Children(func() {
+						ui.Text(c, e.err).FontSize(13).TextColor(t.Danger)
+					})
 				}
 				if e.info != "" {
-					ui.Text(c, e.info).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, e.info).FontSize(12).TextColor(t.TextMuted).PaddingX(4)
 				}
 
-				ui.Row(c).Gap(10).Justify(ui.End).Children(func() {
-					if ui.Button(c, "取消").Clicked() {
-						e.close()
-					}
-					label := "验证并保存"
-					if e.hasExisting {
-						label = "保存修改"
-					}
-					if e.busy {
-						label = "正在验证…"
-					}
-					if ui.PrimaryButton(c, label).Disabled(e.busy).Clicked() {
-						e.submit()
-					}
-				})
+				label := "验证并保存"
+				if e.hasExisting {
+					label = "保存修改"
+				}
+				if e.busy {
+					label = "正在验证…"
+				}
+				if ui.PrimaryButton(c, label).Disabled(e.busy).FillWidth().Height(48).Clicked() {
+					e.submit()
+				}
+				if ui.Button(c, "取消").FillWidth().Height(44).Clicked() {
+					e.close()
+				}
 			})
 		})
 	})
