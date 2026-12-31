@@ -36,7 +36,7 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 - **设备页**：根窗口内全屏嵌入式 WebView 加载 `base_url/?shell=1`（无额外原生标题栏）；PreloadScript 预置会话 Cookie（免二次登录）并中和页面重复的 `env(safe-area-inset-*)` 留白；权限仅对本机 origin 放行麦克风/相机；下载默认保存；导航限制本机 origin；拒绝 `window.open`。
 - **返回行为**：`OverlayShortcut(KeyBack/Escape)` → 页面 `__bridgeShellBack()` 处理弹窗/抽屉/详情，首页则由壳层回设备列表（配合网页 `?shell=1`；旧版页面按 history 状态降级）。
 - **默认设备**：编辑设备里可设「设为默认设备」，列表显示「默认」标记；打开 App 直接进入默认设备（首台添加的设备自动设为默认）。
-- **外观**：圆角设备卡片 + 底部摘要卡片（共 N 台设备 / N 在线）、紧凑底部标签栏、Cursor 图标作为应用图标。
+- **外观**：圆角设备卡片 + 底部摘要卡片（共 N 台设备 / N 在线）、紧凑底部标签栏、圆形添加按钮、Cursor 图标作为应用图标；状态栏/导航栏背景与执行页背景色一致（浅色 `#F5F5F5` / 深色 `#101217`），全面屏沉浸显示。
 - **状态监控**：启动/回前台/15s 定时/手动刷新，并发 4、ETag、`Live` 等待输入统计（最多 2 个运行中会话）、429 退避、错误分类与中文提示。
 - **安全**：连接密钥/Cookie 存系统安全存储（Android Keystore）；密码/密钥不写日志；错误信息脱敏。
 - **测试**：`bridgeclient` / `profiles` / `app` 单元测试 + 无头 UI 测试；真实桥接与隔离执行服务（HTTPS 隧道）协议探测通过。

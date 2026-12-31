@@ -5,6 +5,7 @@ package app
 
 import (
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,10 +46,17 @@ type App struct {
 
 	refresh ui.RefreshState
 
+	bgColor string // last window background color set (status/navigation bars follow it)
+
 	suspended atomic.Bool
 	stopCh    chan struct{}
 	started   atomic.Bool
 }
+
+const (
+	lightPageBackground = "#f5f5f5" // execution page --bg in light theme
+	darkPageBackground  = "#101217" // execution page --bg in dark theme
+)
 
 // New creates the app state (call Start from mygo.App.WhenReady).
 func New() *App {
@@ -177,6 +185,74 @@ func (a *App) dropRuntime(id string) {
 	a.mu.Lock()
 	delete(a.runtimes, id)
 	a.mu.Unlock()
+}
+
+// pageBackgroundForTheme returns the execution page's background color for
+// the light or dark appearance; the native shell uses the same color so the
+// status bar and navigation bar areas blend into the page without a seam.
+func pageBackgroundForTheme(dark bool) string {
+	if dark {
+		return darkPageBackground
+	}
+	return lightPageBackground
+}
+
+// setWindowBackground paints the window background (which on Android also
+// colors the areas behind the status and navigation bars) and keeps the
+// status bar icons readable against it. Repeated calls with the same color
+// are ignored.
+func (a *App) setWindowBackground(hex string) {
+	hex = normalizeHexColor(hex)
+	if hex == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.bgColor == hex {
+		a.mu.Unlock()
+		return
+	}
+	a.bgColor = hex
+	home := a.home
+	a.mu.Unlock()
+	if home == nil {
+		return
+	}
+	_ = home.SetBackgroundColor(hex)
+	if hexIsDark(hex) {
+		mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+	} else {
+		mygo.SystemBars.SetStyle(mygo.BarStyleDark)
+	}
+}
+
+func normalizeHexColor(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) != 7 || s[0] != '#' {
+		return ""
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return ""
+		}
+	}
+	return s
+}
+
+func hexIsDark(s string) bool {
+	if len(s) != 7 {
+		return false
+	}
+	v := func(i int) int {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			return int(c - '0')
+		}
+		return int(c-'a') + 10
+	}
+	r, g, b := v(1)*16+v(2), v(3)*16+v(4), v(5)*16+v(6)
+	lum := (r*299 + g*587 + b*114) / 1000
+	return lum < 128
 }
 
 // flash shows a transient message on the root window.

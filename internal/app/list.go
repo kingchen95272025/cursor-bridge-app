@@ -23,11 +23,22 @@ func (a *App) view(c *ui.Context) {
 		a.machinePageView(c, mp)
 		return
 	}
+	// Match the window background (and the Android bar areas) to the execution
+	// page's background so there is no seam at the status bar. The native UI
+	// frame paints its own background from the theme, so use a theme whose
+	// Background equals the page background (#F5F5F5 / #101217); the window
+	// background covers the system bar areas with the same color.
+	t := c.Theme()
+	bg := pageBackgroundForTheme(t.Dark)
+	a.setWindowBackground(bg)
+	th := *t
+	th.Background = ui.Hex(bg)
+	c.SetTheme(&th)
 	title := "设备"
 	if a.tab == 1 {
 		title = "设置"
 	}
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).Fill().Background(ui.Hex(bg)).Children(func() {
 		// Compact title row: no reserved leading/trailing slots, so the title
 		// starts at the same 16dp inset as the content cards (mobile.TopBar
 		// reserves 48dp for a back button, which left a blank on the left).
@@ -172,7 +183,18 @@ func (a *App) machinesView(c *ui.Context) {
 					})
 				})
 			}
-			fab := mobile.FloatingButton(c, "添加设备", plusIcon).Absolute().Bottom(20).Right(20)
+			// Circular accent button with a rounded plus and a soft tinted
+			// shadow (replaces the boxy 16dp-radius Material FAB).
+			fab := ui.Box(c).Key("addDevice").Size(56, 56).Radius(28).Background(t.Accent).
+				Shadow(0, 8, 20, 0, t.Accent.Alpha(0.38)).Role(ui.RoleButton).Label("添加设备").
+				Absolute().Bottom(22).Right(20)
+			fab.Draw(func(p *ui.Painter, r ui.Rect) {
+				const armLen, armW = 22.0, 4.6
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				white := ui.RGB(255, 255, 255)
+				p.Fill(ui.Rect{X: cx - armW/2, Y: cy - armLen/2, W: armW, H: armLen}, white, armW/2)
+				p.Fill(ui.Rect{X: cx - armLen/2, Y: cy - armW/2, W: armLen, H: armW}, white, armW/2)
+			})
 			if fab.Clicked() {
 				a.openEditor("")
 			}

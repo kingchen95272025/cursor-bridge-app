@@ -966,3 +966,9 @@ cursor-bridge-app/
 8. **Cookie 免登录复核**：`PreloadScript` 预置 `document.cookie` 方案在清空 WebView Cookie 后刷新仍自动登录 ✅（见 §7.2）。
 9. 添加/编辑表单底部增加 140dp 内边距，键盘弹起时可滚动到「验证并保存/保存修改」按钮。
 10. 删除真机上的临时测试设备（隔离服务隧道已停用），设备列表仅保留真实桥接设备。
+11. **状态栏沉浸感**：窗口背景统一为执行页背景色（浅色 `#F5F5F5` / 深色 `#101217`）——
+    - 设备列表/设置页：`view` 中克隆主题并把 `Theme.Background` 设为该色（`c.SetTheme`），同时 `Window.SetBackgroundColor(bg)` 覆盖系统栏区域；系统栏图标明暗由 `mygo.SystemBars.SetStyle` 按背景亮度切换；
+    - 设备页：页面加载后及每 3 秒通过 `EvalContext` 读取 `--bg` 计算色并同步窗口背景（页面切换自身主题时自动跟随）；旧页面无 shell 背景立即同步；
+    - 真机像素采样：页面模式状态栏 `(300,20)=#f5f5f5` 与页面内容 `(600,300)=#f5f5f5` 一致；列表模式状态栏 `#f5f5f5` 与列表背景一致，无接缝 ✅。
+12. **添加设备加号**：替换 Material 方形 FAB 为自绘圆形按钮（56dp 圆形、Accent 背景、主题色柔和投影、圆角线条加号）。
+13. **免二次登录复核（全新安装）**：`adb uninstall` + 重新安装（清空 App 数据与 WebView Cookie）→ 通过界面添加真实桥接设备（连接密钥）→ 打开设备页：`gateVisible=false`、`document.cookie` 含 `bridge_exec_session`、页面内容正常加载；首台设备自动设为默认，强杀重开直接进入该设备页且仍无需登录 ✅。

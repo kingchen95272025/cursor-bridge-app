@@ -86,6 +86,11 @@ func (a *App) openMachine(id string) {
 		a.flash("打开页面失败：" + err.Error())
 		return
 	}
+	// Paint the window/bars with the page's background color, and keep
+	// following it while the page is open (the page can switch its own light
+	// / dark theme without reloading).
+	go a.syncPageBackground(mp)
+	go a.watchPageBackground(mp)
 	home.Update(func() {})
 }
 
@@ -141,9 +146,11 @@ func (a *App) configureMachinePage(mp *machinePage, m machineProfile) {
 	})
 
 	// After a navigation finishes, pick up a session cookie the page may have
-	// obtained from its own login gate.
+	// obtained from its own login gate and align the window background with
+	// the page's theme.
 	pg.OnDidFinishLoad(func() {
 		go a.syncCookieFromWebView(mp.id, m.BaseURL)
+		go a.syncPageBackground(mp)
 	})
 }
 
@@ -280,6 +287,7 @@ func (a *App) closeMachine() {
 	a.mu.Lock()
 	mp := a.machineView
 	a.machineView = nil
+	a.bgColor = "" // force the next frame to repaint the window/bars background
 	home := a.home
 	a.mu.Unlock()
 	if mp != nil && mp.web != nil {
@@ -340,6 +348,48 @@ func (a *App) syncCookieFromWebView(id, baseURL string) {
 	_ = repo.SetCookie(id, rec)
 	if rt != nil && rt.client != nil {
 		rt.client.SetCookie(rec)
+	}
+}
+
+// pageBackgroundExpr evaluates the page's background color (its --bg custom
+// property, or the body background as a fallback) and returns it as #rrggbb.
+const pageBackgroundExpr = `(() => { try { const root = document.documentElement; const bg = getComputedStyle(root).getPropertyValue("--bg").trim(); if (/^#[0-9a-fA-F]{6}$/.test(bg)) return bg; const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g); if (!m || m.length < 3) return ""; return "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join(""); } catch (e) { return ""; } })()`
+
+// syncPageBackground aligns the window background (and with it the Android
+// status/navigation bar areas) to the open page's background color, so the
+// system bars blend into the page.
+func (a *App) syncPageBackground(mp *machinePage) {
+	if mp == nil || mp.web == nil || mp.web.IsDestroyed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	v, err := mp.web.Page().EvalContext(ctx, pageBackgroundExpr)
+	if err != nil {
+		return
+	}
+	if s, ok := v.(string); ok {
+		a.setWindowBackground(s)
+	}
+}
+
+// watchPageBackground follows the page's background while it stays open: the
+// page can switch its own light/dark theme (for example from its display
+// settings) without navigating.
+func (a *App) watchPageBackground(mp *machinePage) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.mu.Lock()
+		cur := a.machineView
+		a.mu.Unlock()
+		if cur != mp {
+			return
+		}
+		if mp.web == nil || mp.web.IsDestroyed() {
+			return
+		}
+		a.syncPageBackground(mp)
 	}
 }
 
