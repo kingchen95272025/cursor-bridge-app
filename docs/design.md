@@ -603,7 +603,7 @@ type APIError struct {
    - 覆盖层全关且在首页时 `__bridgeShellBack()` 返回 false → 壳层关闭设备页回列表；
    - 页面内的 URL 同步（`paneUrlFor` / `syncUrl` / `history.replaceState/pushState`）保留 `shell=1` 查询参数，避免后退/刷新后丢失壳模式；页面显隐/主题/偏好/接口请求不受影响；
    - 不带 `shell=1` 时行为与现在完全一致（网页端/浏览器/PWA 零变化）；
-   - 该改动位于桥接仓库 `control/execution-ui.js`（+ `test/`），属已确认的服务端小改（§12.2），**已实现并通过执行测试**（shell 模式已提交为 `daf1a9c`；`__bridgeShellBack` 在工作区待提交）；App 对未包含该参数的旧版服务端自动退化（首页返回先触发页面首页守卫打开侧栏，再按一次回列表），不报错。
+   - 该改动位于桥接仓库 `control/execution-ui.js`（+ `test/`），属已确认的服务端小改（§12.2），**已随桥接层 v0.3.80 发布**（`?shell=1` 见 `daf1a9c`，`__bridgeShellBack` 见 `0301b97`，tag `v0.3.80`）；App 对未包含该参数的旧版服务端自动退化（首页返回先触发页面首页守卫打开侧栏，再按一次回列表），不报错。
 3. 覆盖层在 WebView 中正常渲染；键盘/安全区问题见 §7.5；页面自建的「再返回一次退出页面」提示在壳模式下不再触发。
 
 ### 7.5 键盘与安全区
@@ -946,7 +946,7 @@ cursor-bridge-app/
 - UI 文案：全部「机器」改为「设备」；设备列表改为圆角卡片 + 底部摘要卡片；添加/编辑/删除/设置文案同步更新 ✅。
 
 说明/遗留：
-- 为在真机上验证 `?shell=1` + `__bridgeShellBack`，临时用工作区版本覆盖了本机已安装 0.3.79 发布目录的 `control/execution-ui.js`（备份：`test/tmp/backup-execution-ui.js`）；正式发布前应通过桥接仓库提交/发版，或恢复备份。桥接仓库 shell 模式已由 `daf1a9c` 提交，`__bridgeShellBack` 仍在工作区未提交。
+- 为在真机上验证 `?shell=1` + `__bridgeShellBack`，曾临时用工作区版本覆盖本机已安装 0.3.79 发布目录的 `control/execution-ui.js`（备份：`test/tmp/backup-execution-ui.js`）；随后桥接层发布 **v0.3.80**（`0301b97` + `5780f5b`），本机已更新为官方 `0.3.80-hrc3pO`（文件与 HEAD 一致），临时补丁不再需要。
 - 隔离测试服务的公网隧道：Cloudflare 快速隧道 429 限流、localhost.run 不稳定（断线换域名）、localtunnel 有浏览器 511 提示页/偶发 408；因此 shell 模式改用「已安装真实桥接临时打补丁」方式在 `https://tunnel-2.230350.xyz` 上验证。
 - 待真机补测：全面屏手势返回、文件选择/拍照上传、扫码相机权限与识别、麦克风授权与语音、下载、`key+totp`/`totp` 登录表单（当前真实桥接两个密钥均为 key 模式，双因素以单测覆盖；真实 TOTP 绑定在 `execution-totp.json` 中存在，可临时切回 `key+totp` 验证）。
 
@@ -1076,7 +1076,7 @@ cursor-bridge-app/
 | 设计项 | 状态 | 说明 |
 |---|---|---|
 | §12.2 `?shell=1` 壳模式 | ✅ | 桥接仓库已提交 `daf1a9c`（含测试）；默认行为不变；旧版服务端自动降级 |
-| §12.2 `window.__bridgeShellBack` | 🟡 | 在桥接仓库工作区实现并通过测试，但**未提交**；本机已安装 0.3.79 发布目录的 `control/execution-ui.js` 为临时打补丁（备份 `cursor-bridge-app/test/tmp/backup-execution-ui.js`） |
+| §12.2 `window.__bridgeShellBack` | ✅ | 已随桥接层 **v0.3.80** 发布（`0301b97`，tag `v0.3.80`）；本机桥接已更新为 `0.3.80-hrc3pO` |
 | §12.1 `host.instanceId` | ⬜ | 未做 |
 | §12.3 FCM 推送 | ⬜ | 未做 |
 
@@ -1136,7 +1136,7 @@ cursor-bridge-app/
 - **Phase 1 MVP 范围内、方案 A 设计的核心功能均已完成并可在真机使用**：设备管理（增删改/默认/图标/沉浸式 UI）、多形态添加与验证、状态监控（在线/离线/需验证/限流/运行中/等待输入）、全屏 WebView 复用网页（免登录、语音、图片/文件上传、返回逐层处理）、凭据安全与重启恢复。
 - **已发布 v0.1.0**（GitHub Release，附 `cursor-bridge-app-0.1.0.apk` / `.aab`）。
 - **未完成 / 缺口**按优先级：
-  1. 服务端 `__bridgeShellBack` 尚未提交到桥接仓库、0.3.79 发布包未包含；需桥接仓库发版并在正式服务端发布后恢复本机临时补丁（备份见 §15.5）。
+  1. ~~服务端 `__bridgeShellBack` 尚未提交/发版~~ → 已随桥接层 **v0.3.80** 发布（`0301b97` / tag `v0.3.80`），本机桥接已更新为 `0.3.80-hrc3pO`；旧版（<0.3.80）执行服务自动降级。
   2. 发布签名使用 debug key；上架/长期分发前需配置 `android.keystore` 并重新构建。
   3. 真机未实测项：真实 TOTP/key+totp 登录、相机扫码、真实手选附件返回、全面屏手势返回、服务重启后自动换 token、写操作（发消息/停止/回答）、WebView 内键盘弹起细节。
   4. 下载保存（`OnWillDownload`）、`totp_required` 表单自动切换、系统通知（前台/后台）为后续增强。
