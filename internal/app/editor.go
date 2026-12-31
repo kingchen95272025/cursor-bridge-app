@@ -55,6 +55,7 @@ type editorInput struct {
 	existingKey string
 	existingCk  bridgeclient.CookieRecord
 	hasCookie   bool
+	setDefault  bool
 }
 
 type editor struct {
@@ -75,6 +76,7 @@ type editor struct {
 	existingKey string
 	existingCk  bridgeclient.CookieRecord
 	hasCookie   bool
+	setDefault  bool
 
 	busy bool
 	err  string
@@ -95,11 +97,13 @@ func (a *App) openEditor(editID string) {
 		return
 	}
 	e := &editor{app: a, editID: editID, modeCh: authModeLabels[0]}
-	title := "添加机器"
+	// The first device becomes the default automatically.
+	e.setDefault = repo.DefaultID() == ""
+	title := "添加设备"
 	if editID != "" {
 		m, ok := repo.Get(editID)
 		if !ok {
-			a.flash("机器不存在")
+			a.flash("设备不存在")
 			return
 		}
 		e.hasExisting = true
@@ -108,11 +112,12 @@ func (a *App) openEditor(editID string) {
 		e.url = m.BaseURL
 		e.modeCh = labelForMode(m.AuthMode)
 		e.existingKey = repo.Key(editID)
+		e.setDefault = repo.DefaultID() == editID
 		if rec, ok := repo.Cookie(editID); ok {
 			e.existingCk = rec
 			e.hasCookie = true
 		}
-		title = "编辑机器"
+		title = "编辑设备"
 	}
 	e.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:   title,
@@ -141,13 +146,15 @@ func (e *editor) view(c *ui.Context) {
 	mode := e.mode()
 	ui.Column(c).Fill().Children(func() {
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).Padding(16).Gap(14).Children(func() {
+			// Extra bottom padding keeps the action buttons reachable above the
+			// on-screen keyboard (the page scrolls).
+			ui.Column(c).Padding(16, 16, 140, 16).Gap(14).Children(func() {
 				formField(c, "名称（可选）", func() ui.Element {
 					return ui.TextInput(c, &e.label).Placeholder("如：书房电脑").Label("名称").Autocorrect(false)
 				})
 
-				formField(c, "机器地址（HTTPS）", func() ui.Element {
-					return ui.TextInput(c, &e.url).Placeholder("https://cursor.example.com").Label("机器地址").
+				formField(c, "设备地址（HTTPS）", func() ui.Element {
+					return ui.TextInput(c, &e.url).Placeholder("https://cursor.example.com").Label("设备地址").
 						Keyboard(ui.KeyboardURL).Autocorrect(false).Capitalize(ui.CapitalizeNone).ReturnKey(ui.ReturnGo)
 				})
 				ui.Text(c, "地址来自电脑控制台「远程控制」卡片（固定域名或快速隧道）；二维码与链接不含密钥。").FontSize(12).TextColor(t.TextMuted)
@@ -203,6 +210,14 @@ func (e *editor) view(c *ui.Context) {
 				if e.hasExisting {
 					ui.Text(c, "编辑时留空的凭据会沿用已保存值；修改地址后旧会话 Cookie 失效，需要重新验证。").FontSize(12).TextColor(t.TextMuted)
 				}
+
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+						ui.Text(c, "设为默认设备").FontSize(14)
+						ui.Text(c, "打开 App 时直接进入此设备").FontSize(12).TextColor(t.TextMuted)
+					})
+					ui.Switch(c, &e.setDefault).Label("设为默认设备")
+				})
 
 				if e.err != "" {
 					ui.Text(c, e.err).FontSize(13).TextColor(t.Danger)
@@ -274,7 +289,7 @@ func (e *editor) startScan() {
 		base, key, ok := ParsePairingText(code.Text, allowHTTP)
 		e.uiUpdate(func() {
 			if !ok {
-				e.camErr = "二维码内容不是有效的机器地址"
+				e.camErr = "二维码内容不是有效的设备地址"
 				return
 			}
 			e.url = base
@@ -332,7 +347,7 @@ func (e *editor) submit() {
 	e.info = ""
 	mode := e.mode()
 	if strings.TrimSpace(e.url) == "" {
-		e.err = "请输入机器地址"
+		e.err = "请输入设备地址"
 		return
 	}
 	key := strings.TrimSpace(e.key)
@@ -369,6 +384,7 @@ func (e *editor) submit() {
 		existingKey: e.existingKey,
 		existingCk:  e.existingCk,
 		hasCookie:   e.hasCookie,
+		setDefault:  e.setDefault,
 	}
 	e.busy = true
 	e.info = "正在验证并保存…"
@@ -529,6 +545,9 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 			if hasCookie && rec.Value != "" {
 				_ = repo.SetCookie(m.ID, rec)
 			}
+			if in.setDefault {
+				_ = repo.SetDefaultID(m.ID)
+			}
 			a.replaceRuntime(m)
 			a.flash("已添加「" + m.DisplayName() + "」")
 		} else {
@@ -536,7 +555,7 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 			if !ok {
 				e.busy = false
 				e.info = ""
-				e.err = "机器不存在"
+				e.err = "设备不存在"
 				return
 			}
 			oldOrigin := bridgeclient.OriginOf(m.BaseURL)
@@ -566,6 +585,11 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 			}
 			if hasCookie && rec.Value != "" {
 				_ = repo.SetCookie(m.ID, rec)
+			}
+			if in.setDefault {
+				_ = repo.SetDefaultID(m.ID)
+			} else if repo.DefaultID() == m.ID {
+				_ = repo.SetDefaultID("")
 			}
 			a.replaceRuntime(m)
 			a.flash("已保存「" + m.DisplayName() + "」")

@@ -158,6 +158,59 @@ func TestDisplayNameFallbacks(t *testing.T) {
 	}
 }
 
+func TestDefaultMachinePersist(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "machines.json")
+	store := &FileStore{Path: path}
+	repo, err := NewRepo(store, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := repo.Add(Machine{Label: "A", BaseURL: "https://a.example.com"})
+	b, _ := repo.Add(Machine{Label: "B", BaseURL: "https://b.example.com"})
+	if repo.DefaultID() != "" {
+		t.Fatalf("default initially = %q", repo.DefaultID())
+	}
+	if err := repo.SetDefaultID("missing-id"); err == nil {
+		t.Fatal("expected error for unknown default")
+	}
+	if err := repo.SetDefaultID(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if repo.DefaultID() != b.ID {
+		t.Fatalf("default = %q, want %q", repo.DefaultID(), b.ID)
+	}
+	// A new repo on the same files reads the default back.
+	repo2, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo2.DefaultID() != b.ID {
+		t.Fatalf("reloaded default = %q, want %q", repo2.DefaultID(), b.ID)
+	}
+	// Removing the default machine clears it.
+	if err := repo.Remove(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if repo.DefaultID() != "" {
+		t.Fatalf("default after remove = %q", repo.DefaultID())
+	}
+	repo3, _ := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if repo3.DefaultID() != "" {
+		t.Fatalf("reloaded default after remove = %q", repo3.DefaultID())
+	}
+	// A default id pointing at a machine that no longer exists is ignored.
+	repo3.SetDefaultID(a.ID)
+	_ = os.Remove(path)
+	repo4, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo4.DefaultID() != "" {
+		t.Fatalf("stale default accepted: %q", repo4.DefaultID())
+	}
+}
+
 func TestSortByCreatedDesc(t *testing.T) {
 	repo, store, _ := newTestRepo(t)
 	a, _ := repo.Add(Machine{BaseURL: "https://a.example.com"})
