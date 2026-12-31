@@ -37,6 +37,7 @@ type machineItem struct {
 	LastError string
 	Active    int
 	Waiting   int
+	IsDefault bool
 }
 
 const (

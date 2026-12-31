@@ -2,7 +2,7 @@
 
 Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App 连接多台电脑上的桥接执行服务。
 
-- **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各机器现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
+- **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各设备现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
 - **应用**：`Cursor Bridge`（包名 `com.cursorbridge.app`），minSdk 26，发布仅 arm64-v8a，Release 仅支持 HTTPS 地址。
 - **状态**：Phase 1 MVP 已实现并构建 APK（2026-12-31）；待真机 E2E（见 [docs/testing.md](docs/testing.md)）。
 - **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15）
@@ -32,9 +32,11 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 
 ## 已实现（Phase 1 MVP）
 
-- **机器管理**：机器列表（在线/需验证/限流/离线、运行中/等待输入数、下拉刷新、左滑编辑/删除、空态、提示条）、添加/编辑（HTTPS-only on Android、`/healthz` + 登录 + `Overview` 验证、连接密钥/仅动态密码/密钥+动态密码三种模式、二维码扫码 `plugins/camera`、旧 `#k=` 链接兼容）、删除确认、清除全部凭据。
-- **机器页**：根窗口内嵌入式 WebView 加载 `base_url/?shell=1` + 顶部细原生栏（‹ 列表 / 机器名 / 刷新）；Cookie 预置免登录与页面登录后回读同步；权限仅对本机 origin 放行麦克风/相机；下载默认保存；导航限制本机 origin；拒绝 `window.open`。
-- **返回行为**：`OverlayShortcut(KeyBack/Escape)` → 页面 `CanGoBack` 时 `Page.GoBack()`（关弹窗/回页内列表），否则回机器列表（配合网页 `?shell=1` 去掉首页守卫）。
+- **设备管理**：设备列表（在线/需验证/限流/离线、运行中/等待输入数、下拉刷新、左滑编辑/删除、空态、提示条）、添加/编辑（HTTPS-only on Android、`/healthz` + 登录 + `Overview` 验证、连接密钥/仅动态密码/密钥+动态密码三种模式、二维码扫码 `plugins/camera`、旧 `#k=` 链接兼容）、删除确认、清除全部凭据。
+- **设备页**：根窗口内全屏嵌入式 WebView 加载 `base_url/?shell=1`（无额外原生标题栏）；PreloadScript 预置会话 Cookie（免二次登录）并中和页面重复的 `env(safe-area-inset-*)` 留白；权限仅对本机 origin 放行麦克风/相机；下载默认保存；导航限制本机 origin；拒绝 `window.open`。
+- **返回行为**：`OverlayShortcut(KeyBack/Escape)` → 页面 `__bridgeShellBack()` 处理弹窗/抽屉/详情，首页则由壳层回设备列表（配合网页 `?shell=1`；旧版页面按 history 状态降级）。
+- **默认设备**：编辑设备里可设「设为默认设备」，列表显示「默认」标记；打开 App 直接进入默认设备（首台添加的设备自动设为默认）。
+- **外观**：圆角设备卡片 + 底部摘要卡片（共 N 台设备 / N 在线）、紧凑底部标签栏、Cursor 图标作为应用图标。
 - **状态监控**：启动/回前台/15s 定时/手动刷新，并发 4、ETag、`Live` 等待输入统计（最多 2 个运行中会话）、429 退避、错误分类与中文提示。
 - **安全**：连接密钥/Cookie 存系统安全存储（Android Keystore）；密码/密钥不写日志；错误信息脱敏。
 - **测试**：`bridgeclient` / `profiles` / `app` 单元测试 + 无头 UI 测试；真实桥接与隔离执行服务（HTTPS 隧道）协议探测通过。

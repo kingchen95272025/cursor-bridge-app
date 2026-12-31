@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -41,7 +44,24 @@ func (a *App) openMachine(id string) {
 	if !ok {
 		return
 	}
-	web, err := home.NewWebView(mygo.WebViewOptions{})
+	// Every page load gets two document-start scripts:
+	//  1. the saved shell session cookie (so opening a device does not ask to
+	//     sign in again), and
+	//  2. a safe-area neutralizer: Mygo's Android host keeps the embedded
+	//     WebView itself inside the system bars, while the WebView still
+	//     reports env(safe-area-inset-top/bottom) to the page, so the page's
+	//     own safe-area paddings would be applied a second time (a blank band
+	//     above its header and below the composer). The script fetches the
+	//     page's stylesheet, replaces those env() values with 0px and appends
+	//     the copy last, so the page fills the space it is actually given.
+	opts := mygo.WebViewOptions{}
+	scripts := make([]string, 0, 2)
+	if s := a.cookieSeedScript(m); s != "" {
+		scripts = append(scripts, s)
+	}
+	scripts = append(scripts, safeAreaOverrideScript())
+	opts.Page.PreloadScript = strings.Join(scripts, "\n")
+	web, err := home.NewWebView(opts)
 	if err != nil {
 		a.flash("打开页面失败：" + err.Error())
 		return
@@ -75,25 +95,6 @@ func (a *App) configureMachinePage(mp *machinePage, m machineProfile) {
 	// Keep the app's own window title instead of letting the page's <title>
 	// rename it.
 	pg.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
-
-	// Seed the session cookie obtained by the shell's own login (if any) so
-	// the page skips its login gate. If it is stale the page shows its own
-	// access gate as a fallback.
-	if rec, ok := a.webCookieFor(m); ok {
-		host := bridgeclient.HostNameOf(m.BaseURL)
-		if host != "" {
-			_ = mygo.Cookies.Set(mygo.Cookie{
-				Name:     bridgeclient.CookieName,
-				Value:    rec.Value,
-				Domain:   host,
-				Path:     "/",
-				Expires:  rec.Expires(),
-				Secure:   bridgeclient.IsHTTPS(m.BaseURL),
-				HTTPOnly: true,
-				SameSite: mygo.CookieSameSiteLax,
-			})
-		}
-	}
 
 	// Microphone (and camera) for the page's voice input / voice call, only
 	// for this machine's origin. Mygo still asks Android for RECORD_AUDIO /
@@ -165,10 +166,68 @@ func (a *App) webCookieFor(m machineProfile) (bridgeclient.CookieRecord, bool) {
 	return rec, true
 }
 
+// cookieSeedScript builds a document-start script that sets the saved
+// bridge_exec_session cookie (not HttpOnly) for the page's origin, so the page
+// skips its login gate after the device was verified in the shell. The value
+// is strictly validated and JSON-quoted, so only a cookie token can be
+// injected.
+func (a *App) cookieSeedScript(m machineProfile) string {
+	rec, ok := a.webCookieFor(m)
+	if !ok || !validCookieToken(rec.Value) {
+		return ""
+	}
+	parts := []string{bridgeclient.CookieName + "=" + rec.Value, "Path=/", "SameSite=Lax"}
+	if exp := rec.Expires(); !exp.IsZero() {
+		secs := int(time.Until(exp).Seconds())
+		if secs <= 0 {
+			return ""
+		}
+		parts = append(parts, fmt.Sprintf("Max-Age=%d", secs))
+	}
+	if bridgeclient.IsHTTPS(m.BaseURL) {
+		parts = append(parts, "Secure")
+	}
+	quoted, err := json.Marshal(strings.Join(parts, "; "))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("(function(){try{if(!/(?:^|;\\s*)bridge_exec_session=/.test(document.cookie)){document.cookie=%s;}}catch(e){}})();", quoted)
+}
+
+// validCookieToken reports whether v is a plain cookie token (letters, digits
+// and a few punctuation characters — what the execution service issues).
+func validCookieToken(v string) bool {
+	if v == "" || len(v) > 512 {
+		return false
+	}
+	for _, r := range v {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' || r == '~') {
+			return false
+		}
+	}
+	return true
+}
+
+// safeAreaOverrideScript returns a document-start script that neutralizes the
+// page's env(safe-area-inset-*) paddings: the embedded WebView is already laid
+// out inside the system bars by Mygo, so the page's own safe-area padding
+// would add a second blank band above the header and below the composer.
+// It re-appends the page's stylesheet with those env() values replaced by
+// 0px (same rules, later in the cascade), so the page fills the WebView.
+func safeAreaOverrideScript() string {
+	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px");var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}fetch("/execution.css",{cache:"force-cache"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
+}
+
 // handleMachineBack handles the system back / Escape while a machine page is
-// open: go back in the page's history when it has one (closing its modal or
-// returning from a conversation to its list), otherwise return to the machine
-// list.
+// open.
+//
+// New pages (?shell=1) expose window.__bridgeShellBack(), which closes the top
+// overlay, closes the sidebar drawer or returns from a conversation detail to
+// the in-page list, answering true when it handled the back and false when the
+// page is at its home with no overlay. Old pages (without the helper) are
+// inspected through their history state: an open overlay, a conversation
+// detail or the home guard entry means "go back in the page"; otherwise the
+// machine page closes back to the machine list.
 func (a *App) handleMachineBack() {
 	a.mu.Lock()
 	mp := a.machineView
@@ -177,8 +236,39 @@ func (a *App) handleMachineBack() {
 		return
 	}
 	pg := mp.web.Page()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	v, err := pg.EvalContext(ctx, "typeof window.__bridgeShellBack === 'function' ? window.__bridgeShellBack() : null")
+	if err == nil {
+		if handled, ok := v.(bool); ok {
+			if handled {
+				return
+			}
+			a.closeMachine()
+			return
+		}
+		// Old execution page (no __bridgeShellBack): decide from its history
+		// state. A guard entry / overlay entry / detail pane means the page
+		// has something to go back to; base home means return to the list.
+		// Note: WebView.goBack() did not traverse same-document (pushState)
+		// entries on the device, so trigger the page's own history.back().
+		legacy, lerr := pg.EvalContext(ctx, `(() => { const s = history.state || {}; return !!(s.cxHomeGuard === true || Number(s.cxOverlayDepth || 0) > 0 || s.cxPane === 'detail'); })()`)
+		if lerr == nil {
+			if hasBack, ok := legacy.(bool); ok {
+				if hasBack {
+					_, _ = pg.EvalContext(ctx, "history.back(); true")
+				} else {
+					a.closeMachine()
+				}
+				return
+			}
+		}
+	}
+	// Fallback when script evaluation is unavailable: go back in the page's
+	// history if it has one, else return to the machine list.
 	if pg.CanGoBack() {
-		pg.GoBack()
+		_, _ = pg.EvalContext(ctx, "history.back(); true")
 		return
 	}
 	a.closeMachine()

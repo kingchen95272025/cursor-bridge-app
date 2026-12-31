@@ -4,9 +4,10 @@ import "sync"
 
 // MemoryStore is an in-memory Store for tests and desktop/dev fallbacks.
 type MemoryStore struct {
-	mu       sync.Mutex
-	machines []Machine
-	saveErr  error
+	mu        sync.Mutex
+	machines  []Machine
+	saveErr   error
+	defaultID string
 }
 
 // NewMemoryStore creates an empty store.
@@ -30,6 +31,21 @@ func (s *MemoryStore) Save(machines []Machine) error {
 	}
 	s.machines = make([]Machine, len(machines))
 	copy(s.machines, machines)
+	return nil
+}
+
+// LoadDefault returns the stored default machine id.
+func (s *MemoryStore) LoadDefault() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.defaultID, nil
+}
+
+// SaveDefault stores the default machine id.
+func (s *MemoryStore) SaveDefault(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.defaultID = id
 	return nil
 }
 

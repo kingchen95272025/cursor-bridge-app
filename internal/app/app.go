@@ -88,6 +88,13 @@ func (a *App) Start() error {
 		Content:   ui.View(a.view),
 	})
 
+	// Open the default device right away when one is set and still exists.
+	if id := repo.DefaultID(); id != "" {
+		if _, ok := repo.Get(id); ok {
+			a.openMachine(id)
+		}
+	}
+
 	mygo.Power.OnSuspend(func() { a.suspended.Store(true) })
 	mygo.Power.OnResume(func() {
 		a.suspended.Store(false)
@@ -208,10 +215,11 @@ func (a *App) snapshotMachines() []machineItem {
 		return nil
 	}
 	machines := repo.List()
+	defaultID := repo.DefaultID()
 	items := make([]machineItem, 0, len(machines))
 	a.mu.Lock()
 	for _, m := range machines {
-		it := machineItem{Machine: m, Status: m.LastStatus, LastError: m.LastError}
+		it := machineItem{Machine: m, Status: m.LastStatus, LastError: m.LastError, IsDefault: m.ID == defaultID}
 		if rt := a.runtimes[m.ID]; rt != nil {
 			if rt.status != "" {
 				it.Status = rt.status
