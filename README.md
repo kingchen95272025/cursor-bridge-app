@@ -48,4 +48,4 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 
 - 人工最终确认项：全面屏手势返回（自动化已走同一 `HostImpl.back` 路径）、经系统照片选择器真实手选一张图上传（选择器拉起与上传链路已分别验证）。
 - 后台通知 / 推送（Phase 2：前台服务保活或 FCM 待选型）；SSE 客户端（当前 Overview + Live 轮询）。
-- 可选服务端改动 `host.instanceId`；`?shell=1` 已在桥接仓库提交（`daf1a9c`），`__bridgeShellBack` 仍在工作区待提交/发版；release keystore 签名与 `mygo publish` 未配置（当前 Release 构建使用 debug key）。
+- 可选服务端改动 `host.instanceId`；`?shell=1` 与 `__bridgeShellBack` 已随桥接层 **v0.3.80** 发布（`?shell=1` 见 `daf1a9c`，`__bridgeShellBack` 见 `0301b97`）；release keystore 签名与 `mygo publish` 未配置（当前 Release 构建使用 debug key）。
