@@ -996,3 +996,18 @@ cursor-bridge-app/
    - `go tool mygo build -platform android/arm64` → `build/android/cursor-bridge-0.1.0.apk`（15.2 MB）/ `.aab`（8.5 MB）；`aapt2 dump permissions` 确认含 `MODIFY_AUDIO_SETTINGS`、`RECORD_AUDIO`、`CAMERA`、`POST_NOTIFICATIONS`。
    - `adb install -r` 覆盖 debug 构建安装成功且数据保留；`am force-stop` 后冷启动直接进入默认设备页、Cookie 免登录、全屏、底部操作条透明 ✅。Release 构建不启用自动化插件与 WebView 调试端口（debug-only），符合预期。
    - 备注：覆盖安装后首次由系统恢复任务启动曾停在设备列表且一次刷新显示 5xx（隧道瞬时 5xx），冷启动与后续刷新正常。
+
+### 15.8 第四轮真机反馈：输入区块卡片与屏幕圆角适配（2026-12-31 晚）
+
+用户反馈：底部输入区两行需要独立背景色区块区分（全透明时不好看）；随后补充：底部圆角弧度要与手机屏幕圆角一致、左右边距收窄、底部外边距与顶部外边距一致。最终 `safeAreaOverrideScript` 的 `extra`：
+
+```css
+.cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}
+.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}
+```
+
+- 外层 `.cx-composer` 仍用页面背景（`#F5F5F5` / `#101217`），不产生色带；内边距上下各 8px、左右 14px（页面 `--cx-zoom=0.9` 时实际渲染约 12.6px）。
+- 不再覆盖 `.cx-composer-box` 的背景/边框/阴影：恢复页面原生「白色浮卡」样式（`--cx-card` + `--line` 边框 + `--sh-dock` 阴影，暗色自动 `#191C24`），把「模式/模型工具栏」与「输入行」两行包成一个独立背景色区块；`focus-within` 原生高亮保留；折叠态 `.cx-composer-unfold` 也恢复为原生白色胶囊。
+- 底部两角半径 36px：本机 `dumpsys window displays` 报告物理屏幕圆角半径 174px（密度 3 → 58 CSS px）、圆角圆心 `(174,2434)`；卡片左右 12.6 / 底部约 27 CSS px 处，圆角弧线与屏幕圆角近似同心嵌套（最近间隙约 12 CSS px），不再顶到/被屏幕圆角裁切；页面缩放 0.9 时实际渲染 32.4px。
+- 底部外边距与顶部外边距一致：`.cx-composer` 的 padding-top 与 padding-bottom 均为 8px（此前为 2px，过小）。
+- 真机验证（debug + CDP 计算样式）：`composer {padding: 8px 14px 8px, bg rgb(245,245,245)}`、`box {left 12.6, right 387.4, bottom 794.1, bg rgb(255,255,255), borderBottomLeftRadius 36px}`；折叠/展开正常；截图确认。Release 构建安装后冷启动截图复核最终效果 ✅。
