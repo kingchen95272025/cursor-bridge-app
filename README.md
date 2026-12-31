@@ -4,8 +4,8 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 
 - **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各设备现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
 - **应用**：`Cursor Bridge`（包名 `com.cursorbridge.app`），minSdk 26，发布仅 arm64-v8a，Release 仅支持 HTTPS 地址。
-- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成模拟器验收与第二批增强**（见 [docs/design.md](docs/design.md) §17–§19）；**v0.2.3 已发布**（第四批：通知后台保活（应用内 `specialUse` 前台服务 + 设置页「后台保活」开关 + 电池优化引导）+ 底部标签栏美化（新线性 SVG 图标与胶囊激活态），§22）；**v0.2.4 已发布**（壳模式（`?shell=1`）侧栏头部设置按钮左侧新增「返回设备列表」入口，§23，需桥接 0.3.84+ 页面配合；Android 16 x86_64 模拟器验证通过）；v0.2.2（第三批：四类系统通知（任务完成 / 任务失败 / 工具授权 / 等待回答）+ 设置页通知类型管理 + 点击直达会话 + 设备列表拖动排序（§20，需桥接 0.3.83+ 的通知 feed 接口，旧版自动降级）+ 设备图标（平台默认徽标 macOS / Windows / Linux 与自定义图片上传，§21））；v0.2.1（设置页重设计、应用内检查更新/下载安装、TOTP 自动切换、等待输入通知等）。实况通知（Android 16 Live Updates）调研完成、暂不实施，方案见桥接仓库 `docs/live-notifications-design.md`。
-- **发布**：[v0.2.4](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.4) —— 下载 `cursor-bridge-0.2.4.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。历史版本：[v0.2.3](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.3)、[v0.2.2](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.2)、[v0.2.1](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.1)、[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0)。
+- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成模拟器验收与第二批增强**（见 [docs/design.md](docs/design.md) §17–§19）；**v0.2.3 已发布**（第四批：通知后台保活（应用内 `specialUse` 前台服务 + 设置页「后台保活」开关 + 电池优化引导）+ 底部标签栏美化（新线性 SVG 图标与胶囊激活态），§22）；**v0.2.4 已发布**（壳模式（`?shell=1`）侧栏头部设置按钮左侧新增「返回设备列表」入口，§23，需桥接 0.3.84+ 页面配合；Android 16 x86_64 模拟器验证通过）；v0.2.2（第三批：四类系统通知（任务完成 / 任务失败 / 工具授权 / 等待回答）+ 设置页通知类型管理 + 点击直达会话 + 设备列表拖动排序（§20，需桥接 0.3.83+ 的通知 feed 接口，旧版自动降级）+ 设备图标（平台默认徽标 macOS / Windows / Linux 与自定义图片上传，§21））；v0.2.1（设置页重设计、应用内检查更新/下载安装、TOTP 自动切换、等待输入通知等）。**v0.2.5 已发布**（实况通知（Android Live Updates，§24）：任务运行中每台设备一条静默常驻通知（标题/正文/chip 随实时状态与待处理更新、单任务点击直达会话、多任务打开设备页、任务结束自动关闭、关闭开关立即消失），需桥接 0.3.85+ 的通知 feed `active` 字段；开关默认关闭、轮询 5 秒；Android 16 请求状态栏胶囊，模拟器验收见 §24.4，真机胶囊待验证；方案与调研见桥接仓库 `docs/live-notifications-design.md`）。
+- **发布**：[v0.2.5](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.5) —— 下载 `cursor-bridge-0.2.5.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。历史版本：[v0.2.4](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.4)、[v0.2.3](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.3)、[v0.2.2](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.2)、[v0.2.1](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.2.1)、[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0)。
 - **完成情况**：设计文档 §16 逐项标注 Phase 0/1/2/3 的完成状态与缺口。
 - **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15，完成情况见 §16）
 - **测试指南**：[docs/testing.md](docs/testing.md)
@@ -58,8 +58,8 @@ emulator -avd cursor-bridge-api36-user               # 带窗口的第二 AVD（
 export PATH="/d/Tools/bin:/d/Tools/go/bin:/d/Android/Sdk/platform-tools:/d/Android/Sdk/emulator:$PATH"
 export GOPATH='D:\Tools\gopath' ANDROID_HOME='D:\Android\Sdk' ANDROID_SDK_ROOT='D:\Android\Sdk' JAVA_HOME='C:\Program Files\Java\jdk-17'
 go test ./...
-go tool mygo build -platform android/arm64   # -> build/android/cursor-bridge-0.2.4.apk / .aab
-adb install -r build/android/cursor-bridge-0.2.4.apk
+go tool mygo build -platform android/arm64   # -> build/android/cursor-bridge-0.2.5.apk / .aab
+adb install -r build/android/cursor-bridge-0.2.5.apk
 emulator -avd cursor-bridge-api36 -no-window -no-audio -no-boot-anim -no-snapshot -gpu host
 ```
 

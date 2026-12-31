@@ -76,6 +76,10 @@ type machineNotify struct {
 	seenOrder   []string
 	retryAfter  time.Time
 	unsupported bool
+
+	// Live activity notification (live.go).
+	live            liveState
+	liveUnsupported bool // the bridge does not send the active field
 }
 
 // notifyAction is one system-notification call the reconciler decided on.
@@ -110,15 +114,30 @@ func notifyEventNotificationID(machineID string, kind NotifyKind, conversationID
 }
 
 // parseNotifyNotificationID splits a notification id back into its click
-// target. ok is false for anything this app did not create.
+// target. ok is false for anything this app did not create. The live
+// activity notification (cbn|<machine>|live|<conv>|live) is special-cased:
+// its conversation part is "-" when several tasks run, which opens the
+// device page instead of a conversation.
 func parseNotifyNotificationID(id string) (target notifyTarget, kind NotifyKind, ok bool) {
 	parts := strings.Split(id, "|")
 	if len(parts) != 5 || parts[0] != notifyIDPrefix {
 		return notifyTarget{}, "", false
 	}
 	machineID, kindText, conversationID := parts[1], parts[2], parts[3]
+	if machineID == "" || strings.ContainsAny(machineID, "|") {
+		return notifyTarget{}, "", false
+	}
+	if kindText == string(NotifyLive) {
+		if conversationID == liveDeviceConv {
+			return notifyTarget{machineID: machineID}, NotifyLive, true
+		}
+		if !bridgeclient.ValidConversationID(conversationID) {
+			return notifyTarget{}, "", false
+		}
+		return notifyTarget{machineID: machineID, conversationID: conversationID}, NotifyLive, true
+	}
 	k := NotifyKind(kindText)
-	if machineID == "" || strings.ContainsAny(machineID, "|") || !validNotifyKind(k) || !bridgeclient.ValidConversationID(conversationID) {
+	if !validNotifyKind(k) || !bridgeclient.ValidConversationID(conversationID) {
 		return notifyTarget{}, "", false
 	}
 	return notifyTarget{machineID: machineID, conversationID: conversationID}, k, true
@@ -337,6 +356,8 @@ func notifyKindLabel(kind NotifyKind) string {
 		return "工具授权"
 	case NotifyQuestion:
 		return "等待回答"
+	case NotifyLive:
+		return "实况通知"
 	}
 	return ""
 }
@@ -597,31 +618,42 @@ func (a *App) executeNotifyActions(actions []notifyAction) {
 
 // ---------- polling ----------
 
+// notifyPollEvery is the poll period: 5s while the live activity
+// notification is on (its progress has to feel live), the default 8s
+// otherwise.
+func (a *App) notifyPollEvery() time.Duration {
+	if a.notifyPrefsSnapshot().Live {
+		return notifyLivePollInterval
+	}
+	return notifyPollInterval
+}
+
 // notifyLoop polls the notification feeds of the online machines while the
 // app is in the foreground, or in the background while background keep-alive
 // is on (Power.OnSuspend sets suspended; OnResume polls right away so events
 // that happened in the background are delivered then when keep-alive is off).
 func (a *App) notifyLoop() {
-	t := time.NewTicker(notifyPollInterval)
+	t := time.NewTimer(a.notifyPollEvery())
 	defer t.Stop()
 	for {
 		select {
 		case <-a.stopCh:
 			return
 		case <-t.C:
-			if a.notifyPollBlocked() {
-				continue
+			if !a.notifyPollBlocked() {
+				a.startNotifyPoll()
 			}
-			a.startNotifyPoll()
+			t.Reset(a.notifyPollEvery())
 		}
 	}
 }
 
 // startNotifyPoll runs one notification poll in the background (no-op while
 // one is running, the app is suspended without keep-alive, notifications are
-// unavailable or every kind is switched off).
+// unavailable or every kind — including the live notification — is switched
+// off).
 func (a *App) startNotifyPoll() {
-	if a.notifyPollBlocked() || !a.notificationsAvailable() || !a.notifyPrefsSnapshot().anyEnabled() {
+	if a.notifyPollBlocked() || !a.notificationsAvailable() || !a.notifyPrefsSnapshot().pollWanted() {
 		return
 	}
 	a.notifyMu.Lock()
@@ -643,7 +675,7 @@ func (a *App) pollAllNotifications() {
 	a.mu.Lock()
 	repo := a.repo
 	a.mu.Unlock()
-	if repo == nil || !a.notifyPrefsSnapshot().anyEnabled() {
+	if repo == nil || !a.notifyPrefsSnapshot().pollWanted() {
 		return
 	}
 	machines := repo.List()
@@ -677,9 +709,10 @@ func (a *App) pollAllNotifications() {
 }
 
 // pollNotifyMachine fetches one machine's feed, reconciles it into
-// notifications and updates the device row's waiting count. Failures stay
-// quiet: 404 (an older bridge without the feed) marks the machine
-// unsupported, 429 backs off, everything else retries on the next tick.
+// notifications (the four event kinds and the live activity notification)
+// and updates the device row's waiting count. Failures stay quiet: 404 (an
+// older bridge without the feed) marks the machine unsupported, 429 backs
+// off, everything else retries on the next tick.
 func (a *App) pollNotifyMachine(m profiles.Machine, client *bridgeclient.Client) {
 	now := time.Now()
 	a.notifyMu.Lock()
@@ -699,9 +732,22 @@ func (a *App) pollNotifyMachine(m profiles.Machine, client *bridgeclient.Client)
 		return
 	}
 	prefs := a.notifyPrefsSnapshot()
+	// The live notification's dismiss check needs the ids the notification
+	// shade still shows; when the query fails the check is skipped this round.
+	var shownIDs map[string]bool
+	if prefs.Live && a.liveNotifySupported() {
+		if ids, err := a.liveSinkOrNative().Active(ctx); err == nil {
+			shownIDs = make(map[string]bool, len(ids))
+			for _, id := range ids {
+				shownIDs[id] = true
+			}
+		}
+	}
 	a.notifyMu.Lock()
 	st = a.ensureNotifyStateLocked(m.ID)
 	actions := reconcileMachineNotify(st, m.ID, m.DisplayName(), feed, prefs)
+	liveActions := reconcileMachineLive(st, m.ID, m.DisplayName(), feed, prefs, shownIDs)
+	st.liveUnsupported = !feed.ActiveSupported
 	if feed.Cursor != "" {
 		st.cursor = feed.Cursor
 	}
@@ -709,6 +755,7 @@ func (a *App) pollNotifyMachine(m profiles.Machine, client *bridgeclient.Client)
 	a.notifyMu.Unlock()
 
 	a.executeNotifyActions(actions)
+	a.executeLiveActions(liveActions)
 	a.setMachineWaiting(m.ID, feedPendingConversations(feed.Pending))
 }
 
@@ -735,19 +782,9 @@ func (a *App) noteNotifyPollError(machineID string, err error, now time.Time) {
 
 // feedPendingConversations counts the distinct conversations with something
 // waiting for the user (approval or question) — the device row's waiting
-// count.
+// count (the same counting as the live notification's waiting hint).
 func feedPendingConversations(items []bridgeclient.NotifyPending) int {
-	seen := make(map[string]struct{})
-	for _, item := range items {
-		if item.Kind != "exec_approval" && item.Kind != "ask_question" {
-			continue
-		}
-		if item.ConversationID == "" || !bridgeclient.ValidConversationID(item.ConversationID) {
-			continue
-		}
-		seen[item.ConversationID] = struct{}{}
-	}
-	return len(seen)
+	return pendingWaitInfo(items).conversations
 }
 
 // setMachineWaiting updates the device row's waiting count from the feed's
@@ -841,9 +878,13 @@ func (a *App) dropNotifyState(machineID string) {
 	a.notifyMu.Lock()
 	st := a.notifyStates[machineID]
 	var ids []string
+	liveID := ""
 	if st != nil {
 		for id := range st.shown {
 			ids = append(ids, id)
+		}
+		if st.live.shown {
+			liveID = st.live.id
 		}
 		delete(a.notifyStates, machineID)
 	}
@@ -851,6 +892,7 @@ func (a *App) dropNotifyState(machineID string) {
 	for _, id := range ids {
 		a.closeNotification(id)
 	}
+	a.closeLiveNotification(liveID)
 }
 
 // dropAllNotifyStates is dropNotifyState for every machine (credentials
@@ -858,15 +900,22 @@ func (a *App) dropNotifyState(machineID string) {
 func (a *App) dropAllNotifyStates() {
 	a.notifyMu.Lock()
 	var ids []string
+	var liveIDs []string
 	for _, st := range a.notifyStates {
 		for id := range st.shown {
 			ids = append(ids, id)
+		}
+		if st.live.shown && st.live.id != "" {
+			liveIDs = append(liveIDs, st.live.id)
 		}
 	}
 	a.notifyStates = map[string]*machineNotify{}
 	a.notifyMu.Unlock()
 	for _, id := range ids {
 		a.closeNotification(id)
+	}
+	for _, id := range liveIDs {
+		a.closeLiveNotification(id)
 	}
 }
 

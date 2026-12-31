@@ -1,0 +1,12 @@
+{
+  "mobile": {
+    "id": "livenotify",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "LiveNotifyPlugin",
+      "permissions": [
+        "POST_PROMOTED_NOTIFICATIONS"
+      ]
+    }
+  }
+}

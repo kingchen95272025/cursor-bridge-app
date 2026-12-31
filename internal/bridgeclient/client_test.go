@@ -214,6 +214,11 @@ func (f *fakeExec) handle(w http.ResponseWriter, r *http.Request) {
 				"id": "run-1:completed", "type": "done", "runId": "run-1", "conversationId": "c1",
 				"title": "修复登录", "projectName": "demo/proj", "at": 1789999990000,
 			}},
+			"active": []map[string]any{{
+				"conversationId": "c1", "conversationTitle": "修复登录", "projectName": "demo/proj",
+				"state": "tool", "label": "等待客户端返回工具结果",
+				"tools": []string{"Shell"}, "startedAt": 1789999991000,
+			}},
 		})
 	default:
 		http.NotFound(w, r)
@@ -294,6 +299,12 @@ func TestNotificationsFeed(t *testing.T) {
 	if len(feed.Events) != 1 || feed.Events[0].ID != "run-1:completed" || feed.Events[0].Type != "done" || feed.Events[0].RunID != "run-1" || feed.Events[0].At != 1789999990000 {
 		t.Fatalf("events = %+v", feed.Events)
 	}
+	if !feed.ActiveSupported || len(feed.Active) != 1 {
+		t.Fatalf("active = %+v supported=%v", feed.Active, feed.ActiveSupported)
+	}
+	if a := feed.Active[0]; a.ConversationID != "c1" || a.ConversationTitle != "修复登录" || a.ProjectName != "demo/proj" || a.State != "tool" || a.Label != "等待客户端返回工具结果" || len(a.Tools) != 1 || a.Tools[0] != "Shell" || a.StartedAt != 1789999991000 {
+		t.Fatalf("active item = %+v", a)
+	}
 	f.mu.Lock()
 	baselineSince := f.notifySince
 	f.mu.Unlock()
@@ -308,6 +319,32 @@ func TestNotificationsFeed(t *testing.T) {
 	f.mu.Unlock()
 	if since != "1789999998500" {
 		t.Fatalf("since = %q", since)
+	}
+}
+
+// The feed's active field only exists from bridge 0.3.84: a missing field
+// (an older bridge) must read as "not supported", not as "nothing runs".
+func TestNotifyFeedActiveFieldPresence(t *testing.T) {
+	var older NotifyFeed
+	if err := json.Unmarshal([]byte(`{"ok":true,"pending":[],"events":[]}`), &older); err != nil {
+		t.Fatal(err)
+	}
+	if older.ActiveSupported || older.Active != nil {
+		t.Fatalf("older feed = %+v supported=%v", older.Active, older.ActiveSupported)
+	}
+	var empty NotifyFeed
+	if err := json.Unmarshal([]byte(`{"ok":true,"pending":[],"events":[],"active":[]}`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if !empty.ActiveSupported || len(empty.Active) != 0 {
+		t.Fatalf("empty active feed = %+v supported=%v", empty.Active, empty.ActiveSupported)
+	}
+	var full NotifyFeed
+	if err := json.Unmarshal([]byte(`{"ok":true,"active":[{"conversationId":"c1","state":"model","model":"Opus","tools":[],"startedAt":7}]}`), &full); err != nil {
+		t.Fatal(err)
+	}
+	if !full.ActiveSupported || len(full.Active) != 1 || full.Active[0].State != "model" || full.Active[0].Model != "Opus" || full.Active[0].StartedAt != 7 {
+		t.Fatalf("full = %+v", full)
 	}
 }
 

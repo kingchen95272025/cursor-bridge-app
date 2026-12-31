@@ -125,6 +125,19 @@ type NotifyEvent struct {
 	Failure        string `json:"failure,omitempty"`
 }
 
+// NotifyActive is one running main conversation in the notification feed:
+// the current state of a task, which the App's live notification shows.
+type NotifyActive struct {
+	ConversationID    string   `json:"conversationId"`
+	ConversationTitle string   `json:"conversationTitle,omitempty"`
+	ProjectName       string   `json:"projectName,omitempty"`
+	State             string   `json:"state"` // model | tool | waiting
+	Label             string   `json:"label,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	Tools             []string `json:"tools,omitempty"`
+	StartedAt         int64    `json:"startedAt,omitempty"`
+}
+
 // NotifyFeed is the response of GET /api/execution/notifications.
 type NotifyFeed struct {
 	OK              bool            `json:"ok"`
@@ -134,6 +147,32 @@ type NotifyFeed struct {
 	SettingsVersion int64           `json:"settingsVersion"`
 	Pending         []NotifyPending `json:"pending"`
 	Events          []NotifyEvent   `json:"events"`
+	Active          []NotifyActive  `json:"active"`
+	// ActiveSupported reports whether the bridge sent the `active` field at
+	// all (bridges from 0.3.84). An older bridge omits it; the App then hides
+	// the live notification instead of reading it as "nothing is running".
+	ActiveSupported bool `json:"-"`
+}
+
+// UnmarshalJSON decodes the feed and records whether the bridge reported the
+// `active` field, which a plain struct tag cannot tell from an empty list.
+func (f *NotifyFeed) UnmarshalJSON(data []byte) error {
+	type feedAlias NotifyFeed
+	var raw struct {
+		feedAlias
+		Active json.RawMessage `json:"active"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*f = NotifyFeed(raw.feedAlias)
+	if len(raw.Active) > 0 && string(raw.Active) != "null" {
+		f.ActiveSupported = true
+		if err := json.Unmarshal(raw.Active, &f.Active); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Waiting reports whether the conversation is waiting for the user: pending

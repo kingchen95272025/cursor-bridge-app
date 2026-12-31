@@ -1386,3 +1386,50 @@ cursor-bridge-app/
   - 真实触摸点击按钮（adb input tap）：WebView 页面 CDP target 消失（`type=page` 计数 0），原生界面回到设备列表（`mygo-automation snapshot` 显示设备卡片 + 底部标签；截图 `emu-23-back-to-list.png`）；
   - 回归：恢复旧版前端后重开设备页，系统返回（keyevent 4）在首页直接回到设备列表（`__bridgeShellBack()` 返回 false → `closeMachine()`），行为不变。
 - 未覆盖：旧版 App 实机（由 headless Chrome 无 hook 用例覆盖隐藏逻辑）；真机手势返回（本次改动未涉及返回路径）。
+
+---
+
+## 24. 实况通知（Android Live Updates，0.2.5，2026-12-31）
+
+> 对应桥接仓库 0.3.85（通知 feed 新增 `active[]`）；完整方案与验收详见桥接仓库 `docs/live-notifications-design.md`。
+
+### 24.1 产品行为
+
+- 设置页「通知」组新增独立开关「实况通知」（默认关闭，`notifications.json` 的 `live`，旧文件兼容默认 false）；不改变四类事件通知开关的语义；开启时轮询间隔 5 秒（否则 8 秒）。
+- 有任务运行时每台设备一条静默常驻通知（渠道 `mygo.live`，低重要性、无声音震动，`setOngoing` / `setOnlyAlertOnce`，与「后台保活」常驻通知分开显示）：
+  - 标题：`设备 · N 个任务运行中`（有待处理交互追加 `· M 个等待处理`）；
+  - 正文：`“最近更新的会话” [等 N 个任务] · 状态`，状态按 `active[]` 的 `state` 映射：`model` → 模型生成中、`tool` → 调用工具：X、`waiting` → 等待客户端响应；有待处理交互追加 `· 待授权/待回答`；
+  - 状态栏胶囊文本（Android 16+ `shortCriticalText`，≤7 字）：待授权 / 待回答 / `N 个任务` / 运行中；
+  - Android 16+ 请求提升为 Live Update（`ProgressStyle` indeterminate、`shortCriticalText`、`android.requestPromotedOngoing` extra、manifest `POST_PROMOTED_NOTIFICATIONS`），未提升自动为普通常驻通知；< 36 使用 `BigTextStyle`；
+  - 点击：单任务直达该会话（通知 id 第 4 段为会话 ID，复用 `mygo.notification` 点击链路）；多任务打开设备页（第 4 段为 `-`，`conversationID=""`）；
+  - 任务全部结束自动关闭（由完成/失败事件通知接管）；关闭开关 / 删除设备 / 清除凭据立即关闭；用户划掉后按「运行 + 待处理集合」变化解除抑制（`active()` 轮询对账）；旧桥接（无 `active` 字段）静默不显示并在设置页提示升级（0.3.85+）；
+  - 未开「后台保活」时退后台停止轮询（通知保留最后一次内容），回前台立即刷新；开启保活则后台持续更新。
+
+### 24.2 实现
+
+- `internal/bridgeclient/types.go`：`NotifyActive`、`NotifyFeed.Active` 与 `ActiveSupported`（自定义 `UnmarshalJSON` 区分旧桥接缺字段与空数组）。
+- `internal/app/notify_prefs.go`：`NotifyPrefs.Live` / `live` 字段、`setLive`、`pollWanted()`；`NotifyLive` 通知类型常量（不进四类 `validNotifyKind`，`parseNotifyNotificationID` 特判）。
+- `internal/app/live.go`：`notifyLiveContent` 文案 / `liveChip` / `liveKey` / `reconcileMachineLive` 状态机 / `executeLiveActions` / `closeLiveNotifications` / `liveBridgeNotice` / `setLivePref`；`notifyLoop` 动态间隔 `notifyPollEvery()`；`pendingWaitInfo` 统一等待处理计数。
+- `internal/app/livenotify/`：Go 包装（`Show` / `Close` / `Active` / `Available`）+ `android/LiveNotifyPlugin.kt`（渠道 `mygo.live`、`Notification.Builder` ongoing/silent、API 36+ `ProgressStyle` + `shortCriticalText` + promoted extra、`active()` 返回当前 live 标签、`promoted` 返回值）+ `mygo-plugin.json`（`POST_PROMOTED_NOTIFICATIONS` 字面量）。
+- `internal/app/notify.go`：`parseNotifyNotificationID` 支持 `cbn|<machine>|live|<conv 或 ->|live`；`pollNotifyMachine` 集成 live 对账（`Active()`）与 `executeLiveActions`；`dropNotifyState(s)` 关闭 live 通知；`feedPendingConversations` 改用 `pendingWaitInfo`。
+- `internal/app/list.go` / `icons.go`：设置页「实况通知」开关（`iconActivity` 脉冲图标、副标题与保活联动提示、旧桥接提示）、关于页文案。
+
+### 24.3 测试
+
+- `live_test.go`：文案与 chip（≤7 字）、`livePending`、状态机 lifecycle（0→1 / 不变 / 内容变化 / 多任务切换 ID / 划掉抑制与解除 / 结束清理 / 关闭开关 / 旧桥接）、ID 解析、`live` 偏好持久化与旧文件兼容、轮询间隔与 `pollWanted`、设置开关关闭通知、执行动作与错误提示、删除设备/清凭据关闭、旧桥接提示。
+- `bridgeclient/client_test.go`：`active` 字段解析（含 `tools`/`startedAt`）与旧响应无字段兼容。
+- `go test ./...` 全部通过，`go vet ./...` 干净。
+
+### 24.4 模拟器验收（Android 16 / API 36.0 arm64，`cursor-bridge-api36`，debug APK）
+
+- 环境：隔离测试服务 `test/tmp/home` + 桩 Agent Host（`test/tmp/notify-harness.mjs`）+ 测试隧道 `tunnel-test`；DB 的 `conv-q` / `conv-live` 为运行中会话。
+- 通过项：
+  - 开关默认关闭（旧 `notifications.json` 无 `live`）→ 打开后落盘 `"live": true`、副标题切换「已开启 · 任务运行中在通知栏/锁屏实时更新」；关闭落盘 `"live": false`；
+  - 三台设备各一条 live 通知（`id=27766` / 0x6c76，`channel=mygo.live` importance 2，`flags=ONGOING_EVENT|ONLY_ALERT_ONCE|SILENT`，`category=progress`）；
+  - `dumpsys notification --noredact`：`android.template=android.app.Notification$ProgressStyle`、`android.progressIndeterminate=true`、`android.requestPromotedOngoing=true`、`android.shortCriticalText=待授权`、标题 `pc2 · 2 个任务运行中 · 2 个等待处理`、正文 `“等待回答的会话” 等 2 个任务 · 模型生成中 · 待授权/待回答`；
+  - 状态实时更新（DB 注入 running `llm_calls` / pending `tool_rounds`）：同一 ID 静默原地更新为「模型生成中」/「调用工具：Shell」；单任务时 ID 变为 `…|live|conv-live|live`、旧多任务 ID 关闭；
+  - 任务结束：`finish conv-q` → 单任务通知「`pc2 · 1 个任务运行中 · 1 个等待处理` / “等待审批的会话” · 调用工具：Shell · 待授权」并存 done 事件通知；全部结束 → live 通知 0 条、done 三台接管；
+  - 点击（`am start` 带 `mygo.notification` extra 等价通知 contentIntent）：多任务 → 设备页（从会话详情回到首页）；单任务 → 直达「等待审批的会话」详情；
+  - 关闭开关 → 1.2 秒内 live 通知消失（不等轮询）；重新打开 → 7 秒内恢复；
+  - 保活开 + 后台：改状态后 8 秒内正文更新；保活关 + 后台：12 秒不更新，回前台 2.5 秒内恢复更新。
+- 观察/未覆盖：`FLAG_PROMOTED_ONGOING` 未置位（API 36.0 无提升管线，预期；真机状态栏胶囊需 Android 16 QPR1+ / ColorOS 16 验证）；模拟器上 ongoing 通知不可滑动清除，划掉抑制未做端到端验证（由 `TestReconcileLiveLifecycle` 覆盖）。

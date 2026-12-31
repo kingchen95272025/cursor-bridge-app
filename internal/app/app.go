@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/kingchen95272025/cursor-bridge-app/internal/app/livenotify"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
 )
@@ -72,7 +73,7 @@ type App struct {
 	logoMu    sync.Mutex
 	logoCache map[string]ui.ImageSource
 
-	// Notifications (notify.go / notify_prefs.go).
+	// Notifications (notify.go / notify_prefs.go / live.go).
 	notifyPrefs   *notifyPrefsStore
 	notifyCapable bool // mygo.NotificationsSupported(), set in Start
 	notifySink    notifySink
@@ -80,6 +81,11 @@ type App struct {
 	notifyStates  map[string]*machineNotify
 	notifyPolling bool
 	notifyIssue   string
+
+	// Live activity notification (live.go): the ongoing task-running
+	// notification through the livenotify plugin (Android only).
+	liveCapable bool // livenotify.Available(), set in Start
+	liveSink    liveSink
 
 	// Background keep-alive (keepalive.go): the Android foreground service
 	// that keeps notifyLoop polling while the app is in the background.
@@ -114,6 +120,7 @@ func (a *App) Start() error {
 	a.logoMu.Unlock()
 	a.notifyPrefs = newNotifyPrefsStore(dir)
 	a.notifyCapable = mygo.NotificationsSupported()
+	a.liveCapable = livenotify.Available()
 	a.notifyMu.Lock()
 	a.notifyStates = map[string]*machineNotify{}
 	a.notifyMu.Unlock()

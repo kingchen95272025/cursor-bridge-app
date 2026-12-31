@@ -19,6 +19,11 @@ const (
 	NotifyFailed   NotifyKind = "failed"
 	NotifyApproval NotifyKind = "approval"
 	NotifyQuestion NotifyKind = "question"
+	// NotifyLive is the live activity notification (live.go). It is not one
+	// of the four switchable event kinds: validNotifyKind excludes it and it
+	// has its own switch (NotifyPrefs.Live), but it shares the notification
+	// id shape and the click path.
+	NotifyLive NotifyKind = "live"
 )
 
 // notifyKinds is the settings page order and the test-notification order.
@@ -33,15 +38,18 @@ func validNotifyKind(kind NotifyKind) bool {
 }
 
 // NotifyPrefs is the global switch of each notification kind (one set shared
-// by every machine, as the settings page presents it). KeepAlive is the
-// background keep-alive switch: when on, the Android foreground service keeps
-// polling in the background; when off the app only polls in the foreground
-// and catches up on resume.
+// by every machine, as the settings page presents it). Live is the live
+// activity notification switch (实况通知): an ongoing, silently updating
+// notification shown while a task runs; it is separate from the four event
+// kinds. KeepAlive is the background keep-alive switch: when on, the Android
+// foreground service keeps polling in the background; when off the app only
+// polls in the foreground and catches up on resume.
 type NotifyPrefs struct {
 	Done      bool `json:"done"`
 	Failed    bool `json:"failed"`
 	Approval  bool `json:"approval"`
 	Question  bool `json:"question"`
+	Live      bool `json:"live"`
 	KeepAlive bool `json:"keepAlive"`
 }
 
@@ -64,9 +72,15 @@ func (p NotifyPrefs) enabled(kind NotifyKind) bool {
 	return false
 }
 
-// anyEnabled reports whether at least one kind is on.
+// anyEnabled reports whether at least one of the four event kinds is on.
 func (p NotifyPrefs) anyEnabled() bool {
 	return p.Done || p.Failed || p.Approval || p.Question
+}
+
+// pollWanted reports whether anything the poller fetches is switched on: a
+// notification kind or the live activity notification.
+func (p NotifyPrefs) pollWanted() bool {
+	return p.anyEnabled() || p.Live
 }
 
 // set updates one kind; it reports whether the value changed.
@@ -95,11 +109,12 @@ func (p *NotifyPrefs) set(kind NotifyKind, on bool) bool {
 const notifyPrefsFile = "notifications.json"
 
 // notifyPrefsFilePayload is what the JSON file holds. Types is a map so a
-// partial or older file cannot turn the missing kinds off. KeepAlive defaults
-// to false when an older file does not have it.
+// partial or older file cannot turn the missing kinds off. Live and KeepAlive
+// default to false when an older file does not have them.
 type notifyPrefsFilePayload struct {
 	Version   int             `json:"version"`
 	Types     map[string]bool `json:"types"`
+	Live      bool            `json:"live"`
 	KeepAlive bool            `json:"keepAlive"`
 }
 
@@ -134,6 +149,7 @@ func (s *notifyPrefsStore) load() {
 			prefs.set(kind, on)
 		}
 	}
+	prefs.Live = payload.Live
 	prefs.KeepAlive = payload.KeepAlive
 	s.prefs = prefs
 }
@@ -158,6 +174,24 @@ func (s *notifyPrefsStore) set(kind NotifyKind, on bool) (bool, error) {
 	if !s.prefs.set(kind, on) {
 		return false, nil
 	}
+	if err := s.saveLocked(); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// setLive flips the live activity notification switch, persists the file and
+// reports whether it changed.
+func (s *notifyPrefsStore) setLive(on bool) (bool, error) {
+	if s == nil {
+		return false, errors.New("通知设置不可用")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prefs.Live == on {
+		return false, nil
+	}
+	s.prefs.Live = on
 	if err := s.saveLocked(); err != nil {
 		return true, err
 	}
@@ -196,6 +230,7 @@ func (s *notifyPrefsStore) saveLocked() error {
 			string(NotifyQuestion): s.prefs.Question,
 		},
 		KeepAlive: s.prefs.KeepAlive,
+		Live:      s.prefs.Live,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {

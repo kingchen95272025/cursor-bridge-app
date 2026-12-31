@@ -621,6 +621,31 @@ func (a *App) settingsView(c *ui.Context) {
 					value:    prefs.Question,
 					onChange: func(on bool) { a.setNotifyPref(NotifyQuestion, on) },
 				})
+				if a.liveNotifySupported() {
+					settingsDivider(c)
+					liveSub := "任务运行中在通知栏/锁屏实时显示进度；部分 Android 16 / ColorOS 16 机型可显示状态栏胶囊"
+					switch {
+					case prefs.Live && !prefs.KeepAlive:
+						liveSub = "已开启 · 任务运行中实时更新；退后台实时更新需开启「后台保活」"
+					case prefs.Live:
+						liveSub = "已开启 · 任务运行中在通知栏/锁屏实时更新"
+					}
+					a.settingsToggleRow(c, settingsToggleOptions{
+						key:      "notifyLive",
+						icon:     iconActivity,
+						tint:     t.Accent,
+						title:    "实况通知",
+						subtitle: liveSub,
+						value:    prefs.Live,
+						onChange: func(on bool) { a.setLivePref(on) },
+					})
+					if notice := a.liveBridgeNotice(); notice != "" {
+						settingsDivider(c)
+						ui.Column(c).Padding(12, 10).Children(func() {
+							ui.Text(c, notice).FontSize(12).TextColor(t.Warning)
+						})
+					}
+				}
 				if a.keepAliveSupported() {
 					settingsDivider(c)
 					keepAliveSub := "退到后台或锁屏时继续检查通知；关闭则仅前台提醒、回前台补发"
@@ -946,6 +971,7 @@ func (a *App) settingsAboutCard(c *ui.Context) {
 			"手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
 			"会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到设备列表。",
 			"系统通知支持任务完成、任务失败、工具授权与等待回答；默认仅 App 前台运行时提醒，回到 App 时补发后台期间完成的任务；设置页开启「后台保活」后由前台服务在后台持续检查（会显示一条常驻通知）。",
+			"设置页开启「实况通知」后，有任务运行时会有一条随进度实时更新的常驻通知（退后台更新需开启「后台保活」）；部分 Android 16 / ColorOS 16 机型可显示状态栏胶囊。",
 			"连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
 		} {
 			ui.Text(c, "· "+line).FontSize(12).TextColor(t.TextMuted)
