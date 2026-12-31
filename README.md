@@ -33,7 +33,7 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 ## 已实现（Phase 1 MVP）
 
 - **设备管理**：设备列表（在线/需验证/限流/离线、运行中/等待输入数、下拉刷新、左滑编辑/删除、空态、提示条）、添加/编辑（HTTPS-only on Android、`/healthz` + 登录 + `Overview` 验证、连接密钥/仅动态密码/密钥+动态密码三种模式、二维码扫码 `plugins/camera`、旧 `#k=` 链接兼容）、删除确认、清除全部凭据。
-- **设备页**：根窗口内全屏嵌入式 WebView 加载 `base_url/?shell=1`（无额外原生标题栏）；PreloadScript 预置会话 Cookie（免二次登录）并中和页面重复的 `env(safe-area-inset-*)` 留白，同时注入覆盖 CSS 让底部操作条与页面背景同色（无色差带、无重影卡片）；权限仅对本机 origin 放行麦克风/相机；下载默认保存；导航限制本机 origin；拒绝 `window.open`。
+- **设备页**：根窗口内全屏嵌入式 WebView 加载 `base_url/?shell=1`（无额外原生标题栏）；PreloadScript 预置会话 Cookie（免二次登录）并中和页面重复的 `env(safe-area-inset-*)` 留白，同时注入覆盖 CSS：外层操作区与页面同底色，输入卡片（模式/模型栏 + 输入行）为独立白色圆角卡片，底部两角大圆角贴合手机屏幕圆角、底部外边距与顶部一致；权限仅对本机 origin 放行麦克风/相机；下载默认保存；导航限制本机 origin；拒绝 `window.open`。
 - **语音与附件**：WebView 语音输入可用（声明 `MODIFY_AUDIO_SETTINGS` + `RECORD_AUDIO`，实测录音→停止→转写填入输入框）；附件面板支持照片/拍照/文件（Mygo `onShowFileChooser` 拉起系统选择器；页面压缩后上传，实测图片/文件上传与附件状态渲染正常）。
 - **返回行为**：`OverlayShortcut(KeyBack/Escape)` → 页面 `__bridgeShellBack()` 处理弹窗/抽屉/详情，首页则由壳层回设备列表（配合网页 `?shell=1`；旧版页面按 history 状态降级）。
 - **默认设备**：编辑设备里可设「设为默认设备」，列表显示「默认」标记；打开 App 直接进入默认设备（首台添加的设备自动设为默认）。
