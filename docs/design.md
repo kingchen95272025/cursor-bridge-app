@@ -972,3 +972,27 @@ cursor-bridge-app/
     - 真机像素采样：页面模式状态栏 `(300,20)=#f5f5f5` 与页面内容 `(600,300)=#f5f5f5` 一致；列表模式状态栏 `#f5f5f5` 与列表背景一致，无接缝 ✅。
 12. **添加设备加号**：替换 Material 方形 FAB 为自绘圆形按钮（56dp 圆形、Accent 背景、主题色柔和投影、圆角线条加号）。
 13. **免二次登录复核（全新安装）**：`adb uninstall` + 重新安装（清空 App 数据与 WebView Cookie）→ 通过界面添加真实桥接设备（连接密钥）→ 打开设备页：`gateVisible=false`、`document.cookie` 含 `bridge_exec_session`、页面内容正常加载；首台设备自动设为默认，强杀重开直接进入该设备页且仍无需登录 ✅。
+
+### 15.7 第三轮真机反馈与修改（2026-12-31 傍晚）
+
+用户真机反馈后完成：
+1. **底部操作条去色差**：
+   - 根因：移动端合成输入栏 `.cx-composer`（背景 `--bg`）内部的白色卡片 `.cx-composer-box`（`--cx-card` + 阴影 + 圆角）与页面背景 `#f5f5f5` 形成明显色差带。
+   - 方案：在 `internal/app/webview.go` 的 `safeAreaOverrideScript` 覆盖 CSS 中追加 composer 透明规则——`.cx-composer` 背景 `var(--bg)`、去 `border-top`/圆角；`.cx-composer-box` 背景与边框透明、去阴影；`:focus-within` 保留淡反馈；`.cx-composer-unfold` 透明。随 `<style id="mygo-safe-override">` 注入，不改动网页源文件。
+   - 真机验证（CDP 计算样式）：`composerBg=rgb(245,245,245)` 与 `bodyBg` 一致、`borderTopColor` 透明、`borderTopLeftRadius=0px`、`boxShadow=none`；截图确认输入栏与页面背景融为一体，无重复留白、无色差带 ✅。
+2. **添加/编辑设备页样式改版**（`internal/app/editor.go`）：
+   - 分区卡片布局：「设备信息」「认证」「启动」三组，`formCard` 圆角卡片 + 0.5dp 分隔线，`formField` 统一「标签 + 输入」；扫码按钮与说明行紧凑排布；双因素说明与编辑提示进卡片；错误红色 banner；全宽主按钮「验证并保存/保存修改」（48dp）+ 全宽「取消」（44dp）；页面可滚动（底部 140dp 内边距避免键盘遮挡）。
+   - 窗口与主题背景设为执行页背景色（`#F5F5F5` / `#101217`）并同步系统栏，与列表/设备页沉浸风格一致。
+   - 真机打开「编辑设备」截图确认新样式 ✅。
+3. **语音输入打通**：
+   - 根因：`RECORD_AUDIO` 已声明并授权，但 Chromium 报 `Unable to select communication device!`，页面提示「无法开始录音：Could not start audio source」。
+   - 修复：`mygo.json` 的 Android permissions 增加 `MODIFY_AUDIO_SETTINGS`（普通权限，安装即授予）。
+   - 真机验证：点击 `#composerVoiceInput` 进入录音态（`is-recording`，aria「正在聆听，点击结束并转写」）；再次点击停止 → toast「已转写并填入输入框」，`#composerInput` 得到转写文本 ✅（测试文本已清空）。
+4. **图片/文件上传验证**：
+   - 上传链路（CDP 注入真实 File）：canvas 生成 PNG 赋给 `#composerImageInput`、文本文件赋给 `#composerFileInput` 并派发 change → 页面压缩图片后上传至 `data/execution-uploads`，服务端落盘；`#composerAttachments` 渲染 `.cx-attachment[data-state=ready][data-kind=image|file]`（512B 图片 + cursor-test.txt 37B）✅。
+   - 系统选择器：程序化 JS `.click()` 不弹选择器；CDP `Input.dispatchMouseEvent` 可信点击 `#composerPlus` 打开附件面板，再点「照片」成功拉起系统照片选择器 `com.android.photopicker/.hyper.HyperMainActivity` ✅（截图 63）；关闭选择器后 App 进程存活并回到页面。选择器回调由 Mygo Android `WebWindow.onShowFileChooser`/`onActivityResult` 实现；真实手选图片返回后的上传路径待用户最终确认。
+   - 清理：通过页面移除按钮删除两个临时附件，`data/execution-uploads` 清空，composer 文本清空。
+5. **Release 构建与真机安装**：
+   - `go tool mygo build -platform android/arm64` → `build/android/cursor-bridge-0.1.0.apk`（15.2 MB）/ `.aab`（8.5 MB）；`aapt2 dump permissions` 确认含 `MODIFY_AUDIO_SETTINGS`、`RECORD_AUDIO`、`CAMERA`、`POST_NOTIFICATIONS`。
+   - `adb install -r` 覆盖 debug 构建安装成功且数据保留；`am force-stop` 后冷启动直接进入默认设备页、Cookie 免登录、全屏、底部操作条透明 ✅。Release 构建不启用自动化插件与 WebView 调试端口（debug-only），符合预期。
+   - 备注：覆盖安装后首次由系统恢复任务启动曾停在设备列表且一次刷新显示 5xx（隧道瞬时 5xx），冷启动与后续刷新正常。
