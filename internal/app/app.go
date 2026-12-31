@@ -46,11 +46,18 @@ type App struct {
 
 	refresh ui.RefreshState
 
+	// Settings page update check / download state (see update.go).
+	update updateState
+
 	bgColor string // last window background color set (status/navigation bars follow it)
 
 	suspended atomic.Bool
 	stopCh    chan struct{}
 	started   atomic.Bool
+
+	// pendingNotifyOpen is the device a notification tap asked for before
+	// Start finished (the tap launched the app); empty when none.
+	pendingNotifyOpen atomic.Value
 }
 
 const (
@@ -69,7 +76,6 @@ func New() *App {
 // Start loads the machine profiles, creates the root window and starts the
 // status monitor. It is called from mygo.App.WhenReady.
 func (a *App) Start() error {
-	a.started.Store(true)
 	dir := userDataDir()
 	store := &profiles.FileStore{Path: filepath.Join(dir, "machines.json")}
 	repo, err := profiles.NewRepo(store, mygoSecrets{})
@@ -108,6 +114,9 @@ func (a *App) Start() error {
 		a.suspended.Store(false)
 		a.startRefresh(true)
 	})
+
+	a.started.Store(true)
+	a.openPendingNotification()
 
 	go a.loop()
 	a.startRefresh(true)

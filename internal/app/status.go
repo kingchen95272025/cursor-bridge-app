@@ -201,7 +201,11 @@ func (a *App) refreshOne(m profiles.Machine, force bool) {
 	}
 	seen := time.Now().UnixMilli()
 	_ = repo.MarkStatus(m.ID, profiles.StatusOnline, "", host, seen)
-	a.finishRefresh(m.ID, profiles.StatusOnline, "", active, waiting, newETag, liveETags, liveWait, time.Time{})
+	if a.finishRefresh(m.ID, profiles.StatusOnline, "", active, waiting, newETag, liveETags, liveWait, time.Time{}) && waiting >= 0 {
+		// The waiting count changed: post, refresh or close the device's
+		// system notification (off this goroutine's lock, never under a.mu).
+		go a.notifyWaiting(m, waiting)
+	}
 	if home != nil {
 		home.Update(func() {})
 	}
@@ -209,12 +213,14 @@ func (a *App) refreshOne(m profiles.Machine, force bool) {
 
 // finishRefresh applies a refresh outcome to the runtime map. active/waiting
 // of -1 keep their previous values; newETag == "" keeps the previous ETag.
-func (a *App) finishRefresh(id, status, message string, active, waiting int, newETag string, liveETags map[string]string, liveWait map[string]bool, retryAfter time.Time) {
+// It reports whether the waiting count changed, which decides whether the
+// device's waiting notification is shown, updated or closed.
+func (a *App) finishRefresh(id, status, message string, active, waiting int, newETag string, liveETags map[string]string, liveWait map[string]bool, retryAfter time.Time) (notify bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rt := a.runtimes[id]
 	if rt == nil {
-		return
+		return false
 	}
 	rt.busy = false
 	rt.status = status
@@ -223,6 +229,7 @@ func (a *App) finishRefresh(id, status, message string, active, waiting int, new
 		rt.active = active
 	}
 	if waiting >= 0 {
+		notify = waiting != rt.waiting
 		rt.waiting = waiting
 	}
 	if newETag != "" {
@@ -235,6 +242,7 @@ func (a *App) finishRefresh(id, status, message string, active, waiting int, new
 		rt.liveWait = liveWait
 	}
 	rt.retryAfter = retryAfter
+	return notify
 }
 
 // classifyStatus maps a client error to a machine status and a short message.

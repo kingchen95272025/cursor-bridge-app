@@ -1,12 +1,12 @@
 {
   "name": "Cursor Bridge",
   "identifier": "com.cursorbridge.app",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "out": "build",
   "ios": { "minimumSystemVersion": "17.0" },
   "android": {
     "minSdk": 26,
     "abis": ["arm64"],
-    "permissions": ["RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "CAMERA", "POST_NOTIFICATIONS"]
+    "permissions": ["RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "CAMERA", "POST_NOTIFICATIONS", "REQUEST_INSTALL_PACKAGES"]
   }
 }

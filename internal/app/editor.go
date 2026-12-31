@@ -469,6 +469,38 @@ func authFailureMessage(mode bridgeclient.AuthMode, err error) string {
 	return bridgeclient.FriendlyError(err)
 }
 
+// autoSwitchAuthMode decides whether a login error means the chosen auth
+// mode does not match the device's key, and returns the mode the form should
+// move to plus a hint for the user. It reports false when the error is not
+// one of those cases.
+//
+// The execution service answers a key-only attempt on a totp / key+totp key
+// with 401 totp_required and the key's real mode; a dynamic-code attempt
+// when no totp-only key is enabled with 401 totp_not_configured.
+func autoSwitchAuthMode(mode bridgeclient.AuthMode, err error) (bridgeclient.AuthMode, string, bool) {
+	var ae *bridgeclient.APIError
+	if !errors.As(err, &ae) || ae.Status != 401 {
+		return mode, "", false
+	}
+	switch ae.Code {
+	case "totp_required":
+		if mode != bridgeclient.AuthKey {
+			return mode, "", false
+		}
+		next := bridgeclient.ParseAuthMode(ae.Mode)
+		if !next.NeedsTOTP() {
+			return mode, "", false
+		}
+		return next, "该连接密钥需要动态密码：请输入 6 位动态码（或一次性恢复码）后再次验证", true
+	case "totp_not_configured":
+		if mode != bridgeclient.AuthTOTP {
+			return mode, "", false
+		}
+		return bridgeclient.AuthKeyTOTP, "该设备没有启用「仅动态密码」：请填写连接密钥与动态密码后再次验证", true
+	}
+	return mode, "", false
+}
+
 func (e *editor) doSubmit(in editorInput) {
 	norm, err := bridgeclient.NormalizeBaseURL(in.baseURL, in.allowHTTP)
 	if err != nil {
@@ -524,6 +556,15 @@ func (e *editor) doSubmit(in editorInput) {
 		authKey = ""
 	}
 	if _, err := cl.Auth(ctx, authKey, in.totp); err != nil {
+		if next, hint, ok := autoSwitchAuthMode(in.mode, err); ok {
+			e.uiUpdate(func() {
+				e.busy = false
+				e.info = ""
+				e.modeCh = labelForMode(next)
+				e.err = hint
+			})
+			return
+		}
 		e.fail(err, in.mode)
 		return
 	}

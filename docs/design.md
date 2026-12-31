@@ -906,7 +906,7 @@ cursor-bridge-app/
 | 构建 | `go tool mygo build -platform android/arm64` 成功产出 `build/android/cursor-bridge-0.1.0.apk`（15.2 MB）与 `.aab`（8.5 MB），debug key 签名（未配置 release keystore） |
 | Go 测试 | `go test ./...` 全通过：`bridgeclient`（三认证模式 / 403 自动重登 / 401/429/421/503 / ETag / Cookie）、`profiles`（CRUD / Secrets / 文件存储 / 损坏文件报错）、`app`（配对解析 / 状态分类 / 无头 UI：空态、tab 切换、机器卡片、删除弹窗、三种编辑器模式） |
 | 桥接仓库改动 | `control/execution-ui.js` 增加 `SHELL_MODE`（`?shell=1` 跳过首页守卫/首页滑动退出等 7 处）；`test/execution.test.js` 增加断言；`node --test test/execution.test.js`：26 pass / 47 skip（缺 sqlite3 的 DB 用例）/ 0 fail |
-| 真实桥接探测 | `bridgeclient` 直连本机真实桥接 `https://tunnel-2.230350.xyz`（读取现有 key 模式密钥，仅用于登录，不打印/不落盘）：`/healthz`、`/auth`（key）、`/overview`（host=Windows / DESKTOP-525VKL7，4 个项目）、ETag `unchanged`、Cookie 30 天均通过 |
+| 真实桥接探测 | `bridgeclient` 直连本机真实桥接 `https://tunnel-2.example.com`（读取现有 key 模式密钥，仅用于登录，不打印/不落盘）：`/healthz`、`/auth`（key）、`/overview`（host=Windows / DESKTOP-525VKL7，4 个项目）、ETag `unchanged`、Cookie 30 天均通过 |
 | 隔离测试服务 | 临时 home（`test/tmp/home`）+ 复制 `bridge.db` + 测试密钥 + `node control/execution-server.js --port 13591 --host 127.0.0.1`（sqlite3 用 Android platform-tools 的 `sqlite3.exe` 加入 PATH）；经 localhost.run HTTPS 隧道（`https://1dcda218d12acc.app.lhr.life`）探测 `/auth`/`overview`（host=测试机）通过；`/execution-ui.js` 含 `SHELL_MODE` |
 | Mygo 0.11.1 源码核对 | Android `WebWindow.kt` 已实现 `onShowFileChooser`、`onPermissionRequest`、`insetsChanged`（insets/adjustResize）；生成的 manifest 无明文放行；Android `HostImpl.back()` 先 pop Push 窗口 ⇒ 机器页改为嵌入式 WebView + `OverlayShortcut`；`mygo.Cookies` 的 jar 不返回 Max-Age 过期时间 ⇒ `bridgeclient` 自行记录 Cookie 过期 |
 
@@ -937,7 +937,7 @@ cursor-bridge-app/
 
 真机已验证：
 - 安装（`adb install -r`）、启动、空态、底部 tab「设备/设置」切换、重装/强停后设备列表与 Keystore 凭据保留。
-- 真实桥接 `https://tunnel-2.230350.xyz` 添加设备（二维码扫码/手填 + 连接密钥；Auth/Overview 通过，卡片显示 host `Windows`/`DESKTOP-525VKL7` 在线）；隔离测试服务添加/编辑/删除设备流程、离线状态（旧隧道失效显示 `无法连接：服务端返回 502 Bad Gateway` / 离线红色）与在线状态（绿色）正常；`共 N 台设备` 底部摘要卡片与在线胶囊显示正常。
+- 真实桥接 `https://tunnel-2.example.com` 添加设备（二维码扫码/手填 + 连接密钥；Auth/Overview 通过，卡片显示 host `Windows`/`DESKTOP-525VKL7` 在线）；隔离测试服务添加/编辑/删除设备流程、离线状态（旧隧道失效显示 `无法连接：服务端返回 502 Bad Gateway` / 离线红色）与在线状态（绿色）正常；`共 N 台设备` 底部摘要卡片与在线胶囊显示正常。
 - **发现并修复**：Android 端 `mygo.Cookies.*` 实际不可用（`appController` 未实现 Cookie 方法，返回 ErrUnsupported）⇒ 添加设备后打开页面仍要再登录。改为 `PageOptions.PreloadScript` 在页面启动时写 `document.cookie`；真机用 CDP `Network.clearBrowserCookies` 清空 WebView Cookie 后刷新，页面自动登录（无登录遮罩、模型正常加载、Cookie 存在）✅。
 - **全屏显示**：按反馈移除设备页顶部原生标题栏，WebView 全屏渲染（400×801 DIP 内容区，状态栏下方至手势条上方）✅。
 - **返回（`surface.back` 同路径自动化）**：`?shell=1` 新版页面 `window.__bridgeShellBack` 存在、首页 history 无 `cxHomeGuard`；首页返回→设备列表；弹窗（显示设置）打开→返回关闭弹窗且页面保留→再返回→设备列表；详情→返回页内列表→返回设备列表 ✅。（真机全面屏手势与返回键走同一 `HostImpl.back → surface.back → OverlayShortcut` 路径；因 MIUI 输入注入限制未用 `adb shell input` 验证，需用户手势确认。）
@@ -947,7 +947,7 @@ cursor-bridge-app/
 
 说明/遗留：
 - 为在真机上验证 `?shell=1` + `__bridgeShellBack`，曾临时用工作区版本覆盖本机已安装 0.3.79 发布目录的 `control/execution-ui.js`（备份：`test/tmp/backup-execution-ui.js`）；随后桥接层发布 **v0.3.80**（`0301b97` + `5780f5b`），本机已更新为官方 `0.3.80-hrc3pO`（文件与 HEAD 一致），临时补丁不再需要。
-- 隔离测试服务的公网隧道：Cloudflare 快速隧道 429 限流、localhost.run 不稳定（断线换域名）、localtunnel 有浏览器 511 提示页/偶发 408；因此 shell 模式改用「已安装真实桥接临时打补丁」方式在 `https://tunnel-2.230350.xyz` 上验证。
+- 隔离测试服务的公网隧道：Cloudflare 快速隧道 429 限流、localhost.run 不稳定（断线换域名）、localtunnel 有浏览器 511 提示页/偶发 408；因此 shell 模式改用「已安装真实桥接临时打补丁」方式在 `https://tunnel-2.example.com` 上验证。
 - 待真机补测：全面屏手势返回、文件选择/拍照上传、扫码相机权限与识别、麦克风授权与语音、下载、`key+totp`/`totp` 登录表单（当前真实桥接两个密钥均为 key 模式，双因素以单测覆盖；真实 TOTP 绑定在 `execution-totp.json` 中存在，可临时切回 `key+totp` 验证）。
 
 ### 15.6 第二轮真机反馈与修改（2026-12-31 下午）
@@ -1040,18 +1040,18 @@ cursor-bridge-app/
 | 页面与导航（设备/设置、列表、添加/编辑、设备页、设置） | ✅ | 实施偏差：按真机反馈移除顶部原生标题栏与 Material 底栏，改为自定义标题 + 紧凑标签栏 + 圆形 FAB；设备页根窗口全屏嵌入 WebView |
 | 添加设备：手填 URL、规范化、`/healthz`、`Auth`、`Overview` 验证、错误分类 | ✅ | 真机真实桥接（key 模式）通过；错误码单测覆盖 |
 | 添加设备：扫码（camera 插件） | 🟡 | 代码已接入（`plugins/camera` + `ParsePairingText` 纯地址/旧 `#k=` 解析单测）；真机相机扫码未验证 |
-| `totp_required` 自动切换认证模式表单 | 🟡 | 目前给出中文提示，未自动切换表单/保留已填 key |
+| `totp_required` 自动切换认证模式表单 | ✅ | 401 `totp_required`（带服务端 mode）时自动切到对应模式并保留已填凭据 + 提示；`totp_not_configured` 从「仅动态密码」切到「连接密钥 + 动态密码」；单测 + 模拟器实测（§18） |
 | 设备列表：名称/主机/地址、状态（在线/离线/需验证/限流）、运行中/等待输入、默认标记、下拉刷新、左滑编辑/删除、空态、摘要卡片 | ✅ | 真机验证（含隔离服务离线 502、在线、删除） |
 | 刷新策略：前台 15s、并发 4、ETag、429 退避、401/403 分类 | ✅ | `internal/app/status.go` 实现；单测 + 真机状态刷新 |
-| 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；无通知开关、无后台保活、无日志查看/导出 |
-| 前台提醒（§5.6 MVP 范围） | 🟡 | 列表卡片显示运行中/等待输入数量 + 轻提示；无系统本地通知、无跳转会话 |
+| 设置页：刷新全部状态 / 清除全部凭据 / 关于 / 使用边界说明 | ✅ | 已实现并验证；2026-12-31 重设计（Hero 卡 + 分组卡片 + SVG 图标）并新增「更新」区块：检查更新 / 下载安装（GitHub Releases，§19）；无通知开关、无后台保活、无日志查看/导出 |
+| 前台提醒（§5.6 MVP 范围） | ✅ | 列表卡片显示运行中/等待输入数量 + 轻提示；**等待输入时系统通知**（每设备一条，同 ID 更新；点击通知进入对应设备 / 冷启动待办）；设置页「发送测试通知」；Android 13+ 权限请求流程实测（§18）。后台保活通知仍为 Phase 2 |
 | 默认设备（用户追加需求） | ✅ | 编辑页开关、列表「默认」标记、冷启动直进 |
 
 ### 16.3 `bridgeclient`（§6）
 
 | 设计项 | 状态 | 说明 |
 |---|---|---|
-| Auth 状态机、token、Cookie jar + 过期记录、自动重登、401/403/421/429/503/网络错误映射 | ✅ | 单测 + 真实桥接 key 模式验证 |
+| Auth 状态机、token、Cookie jar + 过期记录、自动重登、401/403/421/429/503/网络错误映射 | ✅ | 单测 + 真实桥接 key 模式验证；模拟器实测仅动态密码 / key+totp / 恢复码（隔离服务）、真实桥接 key+totp 登录、服务重启自动换 token（§17） |
 | Overview / Live / ETag / Healthz | ✅ | 单测 + 真机状态轮询 |
 | SSE 客户端（§6.3，可选） | ⬜ | 未实现；当前 Overview + Live 轮询 |
 | 假服务端测试（§6.5） | ✅ | `client_test.go` 覆盖三模式、Cookie、错误码、ETag、重登等 |
@@ -1065,10 +1065,10 @@ cursor-bridge-app/
 | 回读/清除 WebView Cookie | 🟡 | Mygo Android 不支持 `mygo.Cookies.*` 且 Cookie 为 HttpOnly，Android 无法回读/删除；页面自登录的会话不落 Secret（设计已记录遗留），删除设备/清凭据无法清 WebView 内已有 Cookie |
 | `SetPermissionHandler`（仅本机 origin 麦克风/相机） | ✅ | 仅本机 origin 放行；语音麦克风真机验证（需 `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`）；页面内摄像头未单独验证 |
 | `OnWillNavigate` 限制 origin、`SetWindowOpenHandler` 拒绝 | ✅ | 防御性配置 |
-| `OnWillDownload` | 🟡 | 仅注册空回调，未保存下载/未验证 blob 下载 |
-| 返回键/全面屏手势（`__bridgeShellBack` → 旧页 `history.state` 降级） | ✅ | 自动化走同一 `HostImpl.back` 路径验证弹窗→详情→首页→列表；真机全面屏手势需人工最终确认 |
+| `OnWillDownload` | ⬜ | **Android 平台 Mygo 未实现下载**：WebView 无 `DownloadListener`，`DownloadStarted` 只有 darwin/linux 后端；`OnWillDownload` 空回调不会被调用（blob/data/https 下载均不落盘，实测 §18）。需给 Mygo 增加 Android 下载支持或 App 侧另建通道 |
+| 返回键/全面屏手势（`__bridgeShellBack` → 旧页 `history.state` 降级） | ✅ | 自动化走同一 `HostImpl.back` 路径验证弹窗→详情→首页→列表；模拟器手势导航（边缘滑动）实测弹窗→会话→首页→设备列表通过（§17） |
 | 键盘与安全区（中和 `env(safe-area-inset-*)`、底部输入卡片、编辑页滚动） | ✅ | 去双重留白、输入卡片与屏幕圆角贴合、编辑页可滚动；键盘弹起在 WebView 内的细节未专项复测 |
-| 页面弹窗/附件面板/语音/上传 | ✅ | 自绘覆盖层正常；语音录音→停止→转写填入输入框通过；图片/文件上传链路、系统照片选择器拉起通过；真实手选返回待人工确认 |
+| 页面弹窗/附件面板/语音/上传 | ✅ | 自绘覆盖层正常；语音录音→停止→转写填入输入框通过；图片/文件上传链路、系统照片选择器拉起通过；模拟器实测系统照片选择器 / 文件选择器真实手选返回 → 压缩上传 → 附件 ready（需 Mygo #4670 本地补丁，§17） |
 | 明文 HTTP（§7.6） | ✅ | 结论：Android 构建统一仅 HTTPS（未做局域网 http 调试支持） |
 
 ### 16.5 服务端小改（§12）
@@ -1090,7 +1090,7 @@ cursor-bridge-app/
 | S2 | WebView 加载远程执行页（HTTPS） | ✅ | 真实桥接固定域名；登录（预置 Cookie）/页面/轮询正常 |
 | S3 | 局域网 http | ✅ | 结论：Android 构建统一仅 HTTPS（比设计更严格，不做 Debug http） |
 | S4 | 弹窗、返回与键盘 | ✅ | 覆盖层/返回链路真机验证；编辑页键盘可滚动；WebView 内键盘细节待复测 |
-| S5 | 文件选择与上传 | 🟡 | 系统照片选择器拉起、上传与附件渲染已验证；真实手选返回待人工确认 |
+| S5 | 文件选择与上传 | ✅ | 模拟器真实手选返回已验证（§17，需 Mygo #4670 本地补丁：读 clipData）；系统照片选择器拉起、上传与附件渲染此前已验证 |
 | S6 | 麦克风与语音 | ✅ | 增加 `MODIFY_AUDIO_SETTINGS` 后录音→转写→填入输入框通过 |
 | S7 | 下载 | 🟡 | `OnWillDownload` 空回调；未实现保存到下载目录 |
 | S8 | Cookie 预置 | ✅ | 全新安装 + 清 WebView Cookie 后仍免登录 |
@@ -1101,10 +1101,10 @@ cursor-bridge-app/
 
 | # | 验收项 | 状态 | 说明 |
 |---|---|---|---|
-| 1 | 添加 ≥2 台机器、三种认证方式 | 🟡 | 真实桥接（key）+ 隔离测试服务第二台均验证；三认证模式未全真机（totp/key+totp 单测） |
+| 1 | 添加 ≥2 台机器、三种认证方式 | ✅ | 真机：真实桥接（key）；模拟器（§17）：隔离服务 key / 仅动态密码 / key+totp + 恢复码 + 错误动态码提示，真实桥接 key+totp 登录 |
 | 2 | 进入每台机器完成网页端全套核心操作；返回逐层处理 | 🟡 | 页面复用完整功能；返回/弹窗/上传/语音已验证；发消息/停止/回答等写操作未在真实桥接执行（避免影响真实会话） |
-| 3 | 服务重启自动换 token、密钥轮换/禁用后提示重登 | 🟡 | 自动重登、403/401、`needs_auth` 分类单测覆盖；真机端到端未实测 |
-| 4 | 隧道换址后离线提示、编辑地址重新登录 | 🟡 | 隔离服务离线（502）展示与编辑流程验证；换址后重新验证成功的完整链路未单独记录 |
+| 3 | 服务重启自动换 token、密钥轮换/禁用后提示重登 | ✅ | 单测覆盖；模拟器实测：重启隔离执行服务后 4 台自动恢复在线（无需重登），禁用密钥 →「登录已失效，请重新验证」→ 重新启用自动回在线（§17） |
+| 4 | 隧道换址后离线提示、编辑地址重新登录 | ✅ | 隔离服务离线（502）展示与编辑流程验证；模拟器实测：隧道失效（502 文案）→ 编辑设备地址 → 重新验证保存 → 在线（§17） |
 | 5 | 杀进程重开凭据仍在、进入页面免登录 | ✅ | 强杀/重装保留数据验证 |
 | 6 | 无密钥/Cookie 出现在日志/崩溃/导出 | ✅ | 代码不打印；界面/错误脱敏；未发现日志泄漏 |
 
@@ -1138,6 +1138,117 @@ cursor-bridge-app/
 - **未完成 / 缺口**按优先级：
   1. ~~服务端 `__bridgeShellBack` 尚未提交/发版~~ → 已随桥接层 **v0.3.80** 发布（`0301b97` / tag `v0.3.80`），本机桥接已更新为 `0.3.80-hrc3pO`；旧版（<0.3.80）执行服务自动降级。
   2. 发布签名使用 debug key；上架/长期分发前需配置 `android.keystore` 并重新构建。
-  3. 真机未实测项：真实 TOTP/key+totp 登录、相机扫码、真实手选附件返回、全面屏手势返回、服务重启后自动换 token、写操作（发消息/停止/回答）、WebView 内键盘弹起细节。
-  4. 下载保存（`OnWillDownload`）、`totp_required` 表单自动切换、系统通知（前台/后台）为后续增强。
+  3. 尚未实测项：相机扫码、写操作（发消息/停止/回答，避免影响真实会话）、WebView 内键盘弹起的极端场景。真实 TOTP/key+totp/恢复码登录、真实手选附件返回、全面屏手势返回、服务重启自动换 token、密钥禁用提示已由模拟器验收覆盖（§17）。
+  4. 下载保存：Android 平台 Mygo 未实现下载（无 `DownloadListener`）；`totp_required` 自动切换与**前台等待输入系统通知**已在 §18 完成；后台保活通知仍为后续增强。
   5. Phase 2 后台通知 / Phase 3 打磨项（Deep link、instanceId、原生降级、iOS/桌面）未开始。
+
+---
+
+## 17. 模拟器验收记录（2026-12-31，macOS 本机）
+
+环境与链路：
+
+- AVD `cursor-bridge-api36`（Pixel 7，Android 16 / API 36，arm64-v8a，手势导航 `navigation_mode=2`），headless 运行；debug 构建（`mygo build -debug`，含 Mygo automation 与 WebView 调试端口）。
+- 驱动：`adb input` / `uiautomator dump` + Mygo automation（`am start ... --es mygo.env 'MYGO_AUTOMATION=@app'` + `adb forward tcp:9000 localabstract:app`）+ WebView CDP（`webview_devtools_remote_<pid>` → `tcp:9333`；页面内拉起文件选择器须用 `Input.dispatchTouchEvent` 真实触摸，`Runtime.evaluate` 的 JS click 无 user activation 会被拒绝）。
+- 测试后端：
+  - 隔离执行服务：`CURSOR_BRIDGE_HOME=<cursor-bridge-app>/test/tmp/home`（真实 `bridge.db` `.backup` 副本 + 测试密钥 `ek_testkey01` key / `ek_testtotp1` totp / `ek_testboth1` key+totp + 恢复码；密钥与 fixtures 在 `test/tmp/home/test-fixtures.json`，不入库），`node control/execution-server.js --port 13591 --host 127.0.0.1`。
+  - 固定测试隧道：Cloudflare 命名隧道 **`tunnel-test`**（ID `6b43b10b-b1e1-4a62-afc5-c0ff81ad129a`）→ 已发布应用程序 `tunnel-test.example.com` → `http://127.0.0.1:13591`；令牌 `~/.cloudflared/tunnel-test.token`；运行 `cloudflared tunnel --no-autoupdate run --token "$(cat ~/.cloudflared/tunnel-test.token)"`。比 localhost.run 快且域名固定（隔离 `bridge-settings.json` 的 `executionRemoteUrl` 需设为该域名）。Cloudflare Zero Trust → Tunnels 后台操作用 ego 浏览器走通。
+  - 真实桥接：`https://tunnel-1.example.com`（本机 0.3.81，key+totp），只读登录、未触碰会话。
+
+通过项：
+
+- 添加设备（key 模式）与状态展示：卡片主机名/地址/「默认」/「在线」、摘要卡片「共 N 台设备 / N 在线」、左滑编辑/删除、删除确认弹窗与「已删除「…」」提示。
+- 三认证 + 恢复码：仅动态密码（真实 TOTP 码）、连接密钥+动态密码、恢复码（`XXXX-XXXX`）登录全部通过；错误动态码提示「动态码不正确或已过期」。
+- 真实桥接 key+totp 登录成功（真实执行服务 0.3.81，只读）。
+- 服务重启换 token：重启隔离执行服务后 15s 内列表自动回到「4 在线」（无需重登）。
+- 密钥禁用：卡片变「测试机TOTP, 登录已失效，请重新验证（输入连接密钥或动态密码）」、摘要「3 在线」；重新启用后自动回在线。
+- 隧道换址：旧隧道失效时卡片显示「无法连接：服务端返回 502 Bad Gateway」/「全部离线」→ 编辑地址 → 重新验证保存 → 在线。
+- 设备页：`?shell=1` 加载、Cookie 预置免登录、页面标题带设备名（测试机）、会话列表/详情（真实 db 副本）正常渲染。
+- 返回：系统 BACK 与全面屏手势（左边缘滑入）逐层「弹窗 → 会话详情 → 首页 → 设备列表」；列表页返回退到桌面不闪退、重进状态保留；BACK 在键盘显示时先收键盘、不触发页面返回。
+- 键盘：弹起时输入卡片未被遮挡（截图确认）。观察项：模拟器上软键盘在跨页面（表单→列表→设备页）切换后可能残留，不自动收起。
+- 附件（修复后）：系统照片选择器 → 选图 → Done → 返回后页面压缩上传，附件区显示缩略图「压缩 36KB」（`.cx-attachment[data-state=ready][data-kind=image]`）；DocumentsUI 选文件同样成功。
+- 设置页：刷新全部状态、关于（使用边界 5 条）；删除设备后「共 4 台设备 / 4 在线」。
+- 多机：隔离 4 台 + 真实桥接 1 台共 5 台同时在线、各自独立凭据（key / totp / key+totp / 恢复码 / 真实 key+totp）。
+
+发现与修复：
+
+- **Mygo v0.11.1 文件选择回传丢 clipData**：`WebWindow.activityResult` 用 `WebChromeClient.FileChooserParams.parseResult(resultCode, data)`，只读 `Intent.data`；`MODE_OPEN_MULTIPLE` 下 Photo Picker / DocumentsUI 把结果放在 `clipData` 时被丢弃 → 页面 `input.files` 为空、附件不上传（上游 #4670，commit `a434f550`，2026-12-26 修复，v1.0.0-beta.16 起包含）。v1.0.0-beta 线 UI API 已重构（`mygo migrate-ui` 后仍需手改 35 处 TODO），不能直接升级。
+  处理：项目内 `third_party/mygo`（v0.11.1 副本，仅移植 #4670 的 `fileChooserResult`：优先读 `clipData`，回退 `parseResult`）+ `go.mod replace github.com/egoist/mygo => ./third_party/mygo`；升级到含该修复的 Mygo 版本后移除。验证：干净补丁版（无其它实验改动）照片/文件两路手选上传均成功。
+- 调试注记：页面 `change` 处理会立即 `input.value = ''` 清空（正常行为），因此「返回后读 `input.files`」恒为 0 不能作为失败判据，应以附件 DOM/上传结果为准。
+- 模拟器操作注记：Photo Picker 首次渲染约需 2–4 秒，过早点击会落空（用 `uiautomator dump` 等到节点出现再点，或按 bounds 动态取坐标）。
+
+未验证/遗留：
+
+- 相机扫码（模拟器无真实摄像头画面）；写操作（发消息/停止/回答，避免触碰真实 Agent Host）；下载保存（`OnWillDownload` 空回调，属实现缺口）；WebView 内键盘弹起的极端场景。
+
+---
+
+## 18. 第二批增强与性能实测（2026-12-31 晚）
+
+### 18.1 totp_required 自动切换
+
+- 行为：添加/编辑设备选择「连接密钥」提交时，若该密钥是 totp / key+totp（服务端 401 `totp_required` + `mode`），表单自动切到该模式（「仅动态密码」或「连接密钥 + 动态密码」），保留已填的连接密钥，并提示「该连接密钥需要动态密码：请输入 6 位动态码（或一次性恢复码）后再次验证」。
+- 另一方向：选择「仅动态密码」且服务端没有启用的仅动态密码密钥（401 `totp_not_configured`）时，自动切到「连接密钥 + 动态密码」并提示。
+- 实现：`internal/app/editor.go` 纯函数 `autoSwitchAuthMode(mode, err)` + `doSubmit` 接线；`helpers_test.go` 单测。
+- 模拟器实测：隔离服务 `ek_testboth1` 的 key 用「连接密钥」提交 → 自动切「连接密钥 + 动态密码」、key 保留、提示出现 → 填正确动态码保存成功（新增「自动切换测试」设备）。
+
+### 18.2 等待输入系统通知（前台提醒）
+
+- 触发：状态刷新发现设备「等待输入」数量变化（`finishRefresh` 返回 waiting 变化）→ `notifyWaiting`：waiting>0 发/更新通知（ID `waiting-<设备ID>`，同 ID 替换，正文带数量），waiting==0 关闭通知；15s 轮询下仅变化时触发。
+- 点击：`mygo.App.OnNotificationClick` 在 `main.go` 的 `Run` 前注册 → `waiting-<id>` 进入该设备页（`openMachine`）；冷启动点击（Start 未完成）先记待办，Start 完成后打开（`pendingNotifyOpen`）。
+- 设置页新增「通知」区块 →「发送测试通知」按钮（首次触发 Android 13+ 通知权限请求）。
+- 验证（模拟器）：设置页点「发送测试通知」→ 系统权限弹窗（Allow / Don't allow）→ Allow → 通知栏出现「Cursor Bridge 通知测试」+ 正文（截图确认）；`dumpsys notification` 记录 `tag=test-notification channel=mygo`。单测覆盖通知文案、`finishRefresh` 的 waiting 变化判定（0→1 / 1→1 / 1→2 / 2→0 / -1）与点击待办。
+- 未验证：真实「等待输入」→ 通知 的端到端（需要本机 Agent Host 有挂起的 AskQuestion，避免扰动真实会话）；App 退到后台不刷新状态、不产生通知（Phase 2）。
+
+### 18.3 性能实测（模拟器，Android 16，debug 构建）
+
+- 冷启动：`am start -W`（force-stop 后，默认设备直进）TotalTime 1792 ms / WaitTime 1795 ms。
+- 内存（设备页 WebView 加载后）：TOTAL PSS 130,872 KB（≈128 MB）/ TOTAL RSS 268,752 KB；Java Heap 15 MB、Native Heap 23 MB；WebViews 1。
+- 备注：debug 构建带 automation / WebView 调试，Release 通常更小；未测 Release 与多页切换内存。
+
+### 18.4 下载能力结论（Android 平台缺口）
+
+- 实测：页面内 blob（`URL.createObjectURL` + `a.download`）、`data:`、同源 https 三种下载均不触发 `OnWillDownload`、不落盘（`files/Downloads` 目录都未创建）。
+- 根因：Mygo 的 Android 宿主 `WebWindow` 未调用 `WebView.setDownloadListener`；Go 侧 `DownloadStarted` 只有 darwin / linux 实现；`internal/mobile` 无下载 wire 消息。`OnWillDownload` 空回调在 Android 不会被调用。
+- 建议：给 Mygo 增加 Android 下载链路（`setDownloadListener` → wire 事件 → Go `DownloadStarted` + HTTP 下载落 `App.Path(PathDownloads)`；blob / data 需 JS 侧补齐）；或 App 侧经 PreloadScript 自建下载通道。期间在页面/文档说明「Android 下载暂不可用」。
+
+### 18.5 清除凭据与重新验证（续验收）
+
+- 设置页 →「清除全部已保存凭据」→ 确认弹窗「清除」→ 提示「已清除全部保存的凭据」；刷新后各设备变「登录已失效，请重新验证（输入连接密钥或动态密码）」/「连接密钥无效或已失效…」/「尝试过于频繁，请 N 秒后再试」（清凭据后每 15s 轮询连续 401 触发防爆破限流，属正常保护；正确 key 不受限），摘要「全部离线」。
+- 编辑「测试机」→ 填回连接密钥 → 保存修改 → 恢复在线（摘要「1 在线」）。
+- 观察：清除后 <15s 列表可能短暂显示旧「在线」摘要，下一轮刷新纠正。
+
+### 18.6 其他
+
+- 键盘残留观察项（§17）未改：Mygo Go API 无收起软键盘入口，`SurfaceWindow` 的 IME 控制不覆盖嵌入式 WebView。列为待办（可在 Mygo `WebWindow` 隐藏/销毁时 `hideSoftInputFromWindow`）。
+- 遗留/未做：下载（18.4）、后台通知 / 前台服务保活、SSE 客户端、`host.instanceId`、相机扫码（模拟器无摄像头）、写操作、release keystore、Deep link 等 Phase 3 项。
+
+---
+
+## 19. 设置页重设计与应用内更新（2026-12-31 晚）
+
+### 19.1 设置页重设计
+
+- 顶部 Hero 卡：应用图标（`internal/app/assets/icon.png`，go:embed + `ui.DecodeImage`，与 `resources/icon.png` 同一张图）+ 「Cursor Bridge」+ 版本 pill（`v0.1.0`）+ 副标题「多机远程控制客户端」；图标解码失败退回「CB」字母徽标。
+- 分组圆角卡片（`t.Surface` + 1px `t.Border` + 16 圆角），小号分组标题：设备 / 通知 / 更新 / 关于。
+- 行（`settingsRow`）：彩色圆角图标徽标（`internal/app/icons.go` 4 个 24×24 线性 SVG：refresh / bell / download / trash，`ui.MustParseSVG` + `ui.Icon`）+ 标题 + 副标题 + 可选右侧状态 pill + chevron「›」，`mobile.Ink` 波纹；「清除全部已保存凭据」为危险色（红字 + 红图标）。
+- 「关于」改为卡片内 5 条小字边界说明。
+
+### 19.2 应用内检查更新与安装
+
+- 数据源：GitHub Releases（`kingchen95272025/cursor-bridge-app` 的 `releases/latest`；`Accept: application/vnd.github+json`、`User-Agent: cursor-bridge-app`）。`CURSOR_BRIDGE_UPDATE_API` 环境变量可覆盖 API 根（测试用；Android 上经 debug 版 `mygo.env` 传入）。
+- 检查更新：点击「检查更新」→ 拉 latest → `tag_name` 与 `mygo.App.Version()` 比较（去 `v`、忽略 `-`/`+` 后缀，数字逐段比较）→ 行尾 pill「已是最新 / 有新版本」；失败显示中文错误。
+- 有新版本时卡片展开：版本名、Release 说明摘要（前 4 行、≤220 字）、「下载并安装 vX.Y.Z」按钮 → 下载到 `App.Path(PathCache)/updates/<asset>.apk`（先 `.part` 后改名；进度百分比实时更新按钮文字）。
+- 安装：下载完调 `mygo.Shell.OpenExternal("file://<apk>")` → Android 宿主本地补丁（`third_party/mygo` `HostImpl.openURL`）：`file://*.apk` 走 FileProvider（`<pkg>.mygo.files`，`cache-path` 已允许）+ `ACTION_VIEW`（`application/vnd.android.package-archive`）；未授予「安装未知应用」（`canRequestPackageInstalls()` false）时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES` 并返回失败 → 页面提示「已打开系统设置：请允许本应用「安装未知应用」，返回后再点一次安装」，按钮变「安装已下载的安装包」。
+- `mygo.json` 增加 `REQUEST_INSTALL_PACKAGES` 权限。
+- 模拟器端到端验证（本地 mock 更新服务 `http://10.0.2.2:18080`，`CURSOR_BRIDGE_UPDATE_API` 经 `mygo.env` 传入）：
+  1. 检查更新 →「发现新版本 v0.2.0」+ 更新说明 + 按钮；
+  2. 点下载 →「正在下载… 64%」→ 完成 → 无授权 → 自动跳系统「安装未知应用」页 + App 提示；
+  3. 打开「Allow from this source」→ 返回 →「安装已下载的安装包」→ 系统安装器「Do you want to update this app?」→ Update → `InstallSuccess`，`lastUpdateTime` 更新；
+  4. 真实 GitHub（api.github.com）在模拟器直连被 RST → 界面正确显示「检查更新失败：… connection reset by peer」（宿主机走代理可访问；真机有可用网络/代理时正常工作）。
+- 单测 `update_test.go`：版本比较、apk 资产选择（arm64 优先）、Release 解析与请求头、404/403 错误、下载进度与 `.part` 清理、说明截断。
+
+### 19.3 其他
+
+- 设置页操作反馈：`a.flash` 文案只在设备列表视图渲染（`machinesView`），设置页内的即时反馈目前靠行内状态（更新卡片）；「已清除全部保存的凭据」等 flash 需切回设备页可见。可后续统一在根视图显示。
+- 观察：mygo-automation 的无障碍 press 对「检查更新」行未生效（同结构的其他行正常）；真实触摸（坐标 tap）正常，不影响用户。

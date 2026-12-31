@@ -112,3 +112,39 @@ func TestRowSubtitleAndStatus(t *testing.T) {
 		t.Errorf("subtitle normal = %q", got)
 	}
 }
+
+func TestAutoSwitchAuthMode(t *testing.T) {
+	// Key-only attempt on a key+totp key: the server names the real mode.
+	next, hint, ok := autoSwitchAuthMode(bridgeclient.AuthKey, &bridgeclient.APIError{Status: 401, Code: "totp_required", Mode: "key+totp"})
+	if !ok || next != bridgeclient.AuthKeyTOTP || !strings.Contains(hint, "动态密码") {
+		t.Errorf("key+totp: next=%q hint=%q ok=%v", next, hint, ok)
+	}
+	// Key-only attempt on a totp-only key.
+	next, _, ok = autoSwitchAuthMode(bridgeclient.AuthKey, &bridgeclient.APIError{Status: 401, Code: "totp_required", Mode: "totp"})
+	if !ok || next != bridgeclient.AuthTOTP {
+		t.Errorf("totp: next=%q ok=%v", next, ok)
+	}
+	// Totp-only attempt when no totp-only key is enabled.
+	next, hint, ok = autoSwitchAuthMode(bridgeclient.AuthTOTP, &bridgeclient.APIError{Status: 401, Code: "totp_not_configured"})
+	if !ok || next != bridgeclient.AuthKeyTOTP || !strings.Contains(hint, "连接密钥") {
+		t.Errorf("not configured: next=%q hint=%q ok=%v", next, hint, ok)
+	}
+	// Other errors stay as they are.
+	for _, tc := range []struct {
+		mode bridgeclient.AuthMode
+		err  error
+	}{
+		{bridgeclient.AuthKey, &bridgeclient.APIError{Status: 401, Code: "totp_invalid"}},
+		{bridgeclient.AuthKeyTOTP, &bridgeclient.APIError{Status: 401, Code: "totp_required", Mode: "key+totp"}},
+		{bridgeclient.AuthKey, &bridgeclient.APIError{Status: 429}},
+		{bridgeclient.AuthKey, errors.New("network")},
+	} {
+		if _, _, ok := autoSwitchAuthMode(tc.mode, tc.err); ok {
+			t.Errorf("unexpected switch for %s %v", tc.mode, tc.err)
+		}
+	}
+	// totp_required without a usable mode: keep it a plain error.
+	if _, _, ok := autoSwitchAuthMode(bridgeclient.AuthKey, &bridgeclient.APIError{Status: 401, Code: "totp_required"}); ok {
+		t.Error("missing mode should not switch")
+	}
+}

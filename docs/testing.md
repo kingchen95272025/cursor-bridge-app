@@ -1,6 +1,6 @@
 # 真机测试指南（E2E）
 
-> 对应 `docs/design.md` §9.1 Phase 0 Spike 与 §9.5 验收清单。Android 设备通过 USB 连接本机（开发者选项 + USB 调试授权）。
+> 对应 `docs/design.md` §9.1 Phase 0 Spike 与 §9.5 验收清单。Android 设备通过 USB 连接本机（开发者选项 + USB 调试授权），或使用本机模拟器。
 
 ## 1. 产物与安装
 
@@ -10,9 +10,17 @@
 - 安装（设备出现后）：
 
 ```sh
-export PATH="/d/Android/Sdk/platform-tools:$PATH"
-adb devices
+adb devices          # macOS 新终端 PATH 已含 adb；Windows 先 export PATH="/d/Android/Sdk/platform-tools:$PATH"
 adb install -r build/android/cursor-bridge-0.1.0.apk
+```
+
+- 模拟器（macOS 本机已建 AVD `cursor-bridge-api36`：API 36，arm64-v8a；第二 AVD `cursor-bridge-api36-user` 可供窗口模式并存）：
+
+> 附加自测（2026-12-31）：设置页 →「发送测试通知」（首次弹通知权限 Allow 后通知栏出现「Cursor Bridge 通知测试」）；添加设备用 totp / key+totp 的 key 选「连接密钥」→ 保存时自动切到对应模式并提示（`totp_required` 自动切换）；「检查更新」→ 有新版本时显示说明与「下载并安装」→ 下载进度 → 无授权跳系统「安装未知应用」→ 允许后返回再点安装 → 系统安装器（端到端可用本地 mock：`CURSOR_BRIDGE_UPDATE_API=http://10.0.2.2:<port>` 经 debug 版 `mygo.env` 传入）。
+
+```sh
+emulator -avd cursor-bridge-api36
+adb wait-for-device   # 等设备上线；再确认 adb shell getprop sys.boot_completed 输出 1，之后同真机 adb install
 ```
 
 > 如果重新构建后覆盖安装：`adb install -r` 即可（同一 debug key 签名）。
@@ -22,7 +30,7 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 
 ### A. 真实桥接（本机已运行，HTTPS 固定隧道）
 
-- 地址：`https://tunnel-2.230350.xyz`（Cloudflare 命名隧道 → 本机执行服务 `13590`，桥接层 0.3.80 已安装版本）
+- 地址：`https://tunnel-2.example.com`（Cloudflare 命名隧道 → 本机执行服务 `13590`，桥接层 0.3.80 已安装版本）
 - 设备名：`Windows`（系统主机名 DESKTOP-525VKL7）
 - 认证设备（在电脑控制台「远程控制 → ① 连接密钥」查看/复制）：
   - `设备 1`：`连接密钥 + 动态密码`（需要 Authenticator 动态码；可用恢复码）
@@ -32,12 +40,13 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 
 ### B. 隔离测试服务（仓库工作区代码，含 `?shell=1`）
 
-- 临时数据目录：`test/tmp/home`（`AppData/Roaming/magpie-cursor-bridge/` 下为测试设置与 `bridge.db` 副本）
+- 临时数据目录：`test/tmp/home`（Windows 为 `AppData/Roaming/magpie-cursor-bridge/`，macOS 为 `.config/magpie-cursor-bridge/`，下为测试设置与 `bridge.db` 副本）
 - 端口：`127.0.0.1:13591`（仅本机回环）
 - 设备名：`测试机`；测试连接密钥：`test-key-0123456789abcdef`（仅测试用，key 模式）
-- 启动命令（需要 `sqlite3.exe` 在 PATH，可用 Android platform-tools 自带）：
+- 启动命令（Windows 需要 `sqlite3.exe` 在 PATH，可用 Android platform-tools 自带；macOS 用系统自带 sqlite3，数据目录只认 `CURSOR_BRIDGE_HOME`）：
 
 ```sh
+# Windows（原开发机）
 TMP='D:/UGit/cursor-bridge-app/test/tmp/home'
 cd /d/UGit/magpie-agent-cursor-bridge-enhanced
 env PATH="/d/Android/Sdk/platform-tools:$PATH" \
@@ -45,14 +54,30 @@ env PATH="/d/Android/Sdk/platform-tools:$PATH" \
   APPDATA="$TMP/AppData/Roaming" \
   LOCALAPPDATA="$TMP/AppData/Local" \
   node control/execution-server.js --port 13591 --host 127.0.0.1
+
+# macOS（本机）
+TMP="$PWD/test/tmp/home"   # 在 cursor-bridge-app 仓库根目录执行
+cd ../magpie-agent-cursor-bridge-enhanced
+CURSOR_BRIDGE_HOME="$TMP" node control/execution-server.js --port 13591 --host 127.0.0.1
 ```
 
-- 暴露 HTTPS（Android 构建只接受 `https://`；本机 Cloudflare 快速隧道当前被限流 429，用 localhost.run 临时隧道）：
+> macOS 上执行服务的数据目录是 `$CURSOR_BRIDGE_HOME/.config/magpie-cursor-bridge`（Windows 为 `APPDATA/...`）；`test/tmp/` 已在 .gitignore。
+
+- 暴露 HTTPS（Android 构建只接受 `https://`）——**优先用固定测试隧道 `tunnel-test`**（Cloudflare 命名隧道 → 本机 13591，2026-12-31 上线；比 localhost.run 快且域名固定）：
+
+```sh
+cloudflared tunnel --no-autoupdate run --token "$(cat ~/.cloudflared/tunnel-test.token)"   # 后台常驻
+# 把 https://tunnel-test.example.com 写入隔离设置：
+# test/tmp/home/.config/magpie-cursor-bridge/bridge-settings.json 的 executionRemoteUrl = https://tunnel-test.example.com
+curl -s https://tunnel-test.example.com/healthz   # {"ok":true}
+```
+
+  备用（localhost.run 临时隧道，慢且域名会变）：
 
 ```sh
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:13591 nokey@localhost.run
 # 日志中出现形如 https://<random>.app.lhr.life 的地址后，把它写入测试设置并同步：
-# test/tmp/home/AppData/Roaming/magpie-cursor-bridge/bridge-settings.json 的 executionRemoteUrl = <该 https 地址>
+# bridge-settings.json 的 executionRemoteUrl = <该 https 地址>
 ```
 
 > 执行服务每次请求读取设置；改完 `executionRemoteUrl` 后马上生效（已 armed：`executionAccessRequired=true` + 启用的 key）。
@@ -62,7 +87,7 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:
 ### C. 多机验证
 
 - 在 App 里同时添加：
-  1. `https://tunnel-2.230350.xyz`（真实桥接，key 或 key+totp）
+  1. `https://tunnel-2.example.com`（真实桥接，key 或 key+totp）
   2. 隔离服务的 localhost.run 地址（`?shell=1` 新版页面，key 模式）
 - 设备列表应显示两台；分别显示 host 名 `Windows` / `测试机`；状态在线；带「运行中/等待输入」角标时按下文刷新验证。
 - 也可把隔离服务重启并换隧道地址来模拟「快速隧道换址」：App 卡片应显示离线/错误 → 编辑地址后重新验证成功。
@@ -99,7 +124,7 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:
 - 检测设备：`adb devices`（USB 调试授权后出现 `device`）。
 - 看日志：`adb logcat -s mygo Go AndroidRuntime chromium`。
 - 截图：`adb exec-out screencap -p > shot.png`；导出 UI 树：`adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml`。
-- 重新构建：`go tool mygo build -platform android/arm64`（约 15 秒增量 / 首次约 6 分钟）。
+- 重新构建：`go tool mygo build -platform android/arm64`（约 15 秒增量 / 首次约 3–6 分钟：macOS Apple Silicon 实测 3m18s，Windows 约 6 分钟）。
 
 ## 5. 已知限制（测试时不要误判为 Bug）
 
