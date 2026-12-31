@@ -4,7 +4,7 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 
 - **方案**：方案 A —— Mygo Go 原生壳 + WebView 直接加载各设备现有的远程控制网页（网页端保留；除已确认的页面 `?shell=1` 壳模式小改外，服务端零改动）。
 - **应用**：`Cursor Bridge`（包名 `com.cursorbridge.app`），minSdk 26，发布仅 arm64-v8a，Release 仅支持 HTTPS 地址。
-- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)。
+- **状态**：Phase 1 MVP 已实现并完成三轮真机反馈修改与 Release 构建（2026-12-31）；真机 E2E 记录见 [docs/design.md](docs/design.md) §15 与 [docs/testing.md](docs/testing.md)；**2026-12-31 完成一轮模拟器验收**（见 [docs/design.md](docs/design.md) §17）。
 - **发布**：[v0.1.0](https://github.com/kingchen95272025/cursor-bridge-app/releases/tag/v0.1.0) —— 下载 `cursor-bridge-0.1.0.apk`（arm64-v8a，minSdk 26；当前 Release 使用 debug key 签名，正式分发前请改用自有 keystore）。
 - **完成情况**：设计文档 §16 逐项标注 Phase 0/1/2/3 的完成状态与缺口。
 - **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15，完成情况见 §16）
@@ -15,7 +15,30 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 - 服务端（执行服务 / 远程控制网页）：`../magpie-agent-cursor-bridge-enhanced`（`control/execution-server.js`，默认端口 3590）
 - Mygo 框架：<https://github.com/egoist/mygo>
 
-## 开发环境（已在本机就绪）
+## 开发环境
+
+### macOS（本机，2026-12-31 搭建）
+
+- Go 1.27.4（`/usr/local/go`；go.mod 固定 1.27.5，`go` 命令经 GOTOOLCHAIN=auto 自动使用 go1.27.5 工具链）
+- Mygo CLI 0.11.1（`go tool mygo`，go.mod 以 `tool` 固定）
+- Android SDK（`/usr/local/share/android-commandlinetools`，Homebrew cask `android-commandlinetools`）：platform-tools 37.0.3、platforms/android-36、build-tools/36.0.0、ndk/29.0.14206865、emulator 37.3.10、system-images/android-36/google_apis/arm64-v8a
+- JDK 21（`JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home`，满足 JDK 17+）
+- 环境变量已写入 `~/.zshrc`（`ANDROID_HOME` / `ANDROID_SDK_ROOT` / `PATH` 含 platform-tools、emulator 与 cmdline-tools），新终端直接可用
+- 模拟器 AVD：`cursor-bridge-api36`（API 36，arm64-v8a，验收用 headless 实例）；`cursor-bridge-api36-user`（同配置第二 AVD，供开窗口操作，可与前者并存）
+- **Mygo 本地补丁**：依赖原版 v0.11.1 + `go.mod` 的 `replace github.com/egoist/mygo => ./third_party/mygo`（项目内模块副本）。仅移植上游 **#4670**（commit `a434f550`，file chooser 回传同时读 `clipData`），修复「从系统照片/文件选择器真实手选返回后 `input.files` 为空、附件不上传」；升级到含该修复的 Mygo 版本（v1.0.0-beta.16+，但 UI API 已重构需迁移）后删除 `third_party/mygo` 与 replace。
+
+常用命令：
+
+```sh
+go test ./...
+go tool mygo build -platform android/arm64          # -> build/android/cursor-bridge-0.1.0.apk / .aab
+go tool mygo build -platform android/arm64 -debug -o build/android-debug   # 自动化测试用 debug 包
+adb install -r build/android/cursor-bridge-0.1.0.apk
+emulator -avd cursor-bridge-api36                    # 启动模拟器（headless 加 -no-window；或 USB 连接真机）
+emulator -avd cursor-bridge-api36-user               # 带窗口的第二 AVD（与上者并存，需 adb -s 指定设备）
+```
+
+### Windows（原开发机）
 
 - Go 1.27.5（`D:\Tools\go`）
 - Mygo CLI 0.11.1（`go install github.com/egoist/mygo/cmd/mygo@latest`，go.mod 以 `tool` 固定）
@@ -46,6 +69,8 @@ adb install -r build/android/cursor-bridge-0.1.0.apk
 
 ## 尚未完成（后续阶段）
 
-- 人工最终确认项：全面屏手势返回（自动化已走同一 `HostImpl.back` 路径）、经系统照片选择器真实手选一张图上传（选择器拉起与上传链路已分别验证）。
+- 模拟器验收已覆盖（2026-12-31，见 [docs/design.md](docs/design.md) §17）：真实手选照片/文件返回上传（含 Mygo #4670 本地补丁）、全面屏手势返回、真实 TOTP / key+totp / 恢复码登录、服务重启自动换 token、密钥禁用提示、隧道换址重验证、多机 5 台并行、删除设备。
+- 仍未验证：相机扫码（模拟器无真实摄像头画面）、写操作（发消息/停止/回答，避免触碰真实 Agent Host）。
 - 后台通知 / 推送（Phase 2：前台服务保活或 FCM 待选型）；SSE 客户端（当前 Overview + Live 轮询）。
+- 下载保存（`OnWillDownload` 当前为空回调）、`totp_required` 表单自动切换、前台系统通知为后续增强。
 - 可选服务端改动 `host.instanceId`；`?shell=1` 与 `__bridgeShellBack` 已随桥接层 **v0.3.80** 发布（`?shell=1` 见 `daf1a9c`，`__bridgeShellBack` 见 `0301b97`）；release keystore 签名与 `mygo publish` 未配置（当前 Release 构建使用 debug key）。
