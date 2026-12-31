@@ -329,6 +329,21 @@ func (c *Client) Live(ctx context.Context, conversation, etag string) (Live, err
 	return out, nil
 }
 
+// Notifications calls GET /api/execution/notifications with the cursor the
+// previous poll returned (empty for a baseline poll: the server then only
+// reports the cursor and the current pending interactions).
+func (c *Client) Notifications(ctx context.Context, since string) (NotifyFeed, error) {
+	q := url.Values{}
+	if since != "" {
+		q.Set("since", since)
+	}
+	var out NotifyFeed
+	if err := c.do(ctx, http.MethodGet, "/api/execution/notifications", q, nil, &out); err != nil {
+		return NotifyFeed{}, err
+	}
+	return out, nil
+}
+
 // do sends an authenticated request, injects the page token, and retries once
 // after re-authenticating when the per-process token went stale (403 控制口令无效,
 // e.g. after the execution service restarted).

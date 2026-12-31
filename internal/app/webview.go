@@ -30,18 +30,36 @@ type machinePage struct {
 }
 
 // openMachine shows a machine's own remote-control page (with ?shell=1) in the
-// root window. The page is untrusted in Mygo terms: it gets no Go bindings and
-// needs explicit handlers for permissions, downloads and navigation.
-func (a *App) openMachine(id string) {
+// root window. A notification tap uses openMachineTarget to land directly on
+// one conversation.
+func (a *App) openMachine(id string) { a.openMachineTarget(id, "") }
+
+// openMachineTarget shows a machine's remote-control page, opened directly at
+// one conversation when conversationID is set (?shell=1&conversation=<id>, the
+// page's deep link: the page selects that conversation and its back gesture
+// still returns to the list). The page is untrusted in Mygo terms: it gets no
+// Go bindings and needs explicit handlers for permissions, downloads and
+// navigation.
+func (a *App) openMachineTarget(id, conversationID string) {
 	a.mu.Lock()
 	repo := a.repo
 	home := a.home
+	prev := a.machineView
 	a.mu.Unlock()
 	if repo == nil || home == nil {
 		return
 	}
 	m, ok := repo.Get(id)
 	if !ok {
+		return
+	}
+	target := bridgeclient.PageURLWithConversation(m.BaseURL, conversationID)
+	// The same device is already open: navigate that page in place instead of
+	// rebuilding the WebView.
+	if prev != nil && prev.id == id && prev.web != nil && !prev.web.IsDestroyed() {
+		if err := prev.web.Page().LoadURL(target); err != nil {
+			a.flash("打开页面失败：" + err.Error())
+		}
 		return
 	}
 	// Every page load gets two document-start scripts:
@@ -75,13 +93,13 @@ func (a *App) openMachine(id string) {
 	}
 	a.configureMachinePage(mp, m)
 	a.mu.Lock()
-	prev := a.machineView
+	previous := a.machineView
 	a.machineView = mp
 	a.mu.Unlock()
-	if prev != nil && prev.web != nil {
-		go prev.web.Destroy()
+	if previous != nil && previous.web != nil {
+		go previous.web.Destroy()
 	}
-	if err := web.Page().LoadURL(bridgeclient.PageURL(m.BaseURL)); err != nil {
+	if err := web.Page().LoadURL(target); err != nil {
 		a.closeMachine()
 		a.flash("打开页面失败：" + err.Error())
 		return

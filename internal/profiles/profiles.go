@@ -32,6 +32,7 @@ type Machine struct {
 	Label      string                `json:"label,omitempty"`
 	BaseURL    string                `json:"base_url"`
 	AuthMode   bridgeclient.AuthMode `json:"auth_mode"`
+	Platform   string                `json:"platform,omitempty"` // mac | windows | linux (see Platform* consts)
 	HostName   string                `json:"host_name,omitempty"`
 	HostSystem string                `json:"host_system,omitempty"`
 	HostCustom bool                  `json:"host_custom,omitempty"`
@@ -40,6 +41,29 @@ type Machine struct {
 	LastError  string                `json:"last_error,omitempty"`
 	CreatedAt  int64                 `json:"created_at"`
 	UpdatedAt  int64                 `json:"updated_at"`
+}
+
+// Device platform types: the editor asks for one so the list can show the
+// matching default logo (a custom uploaded logo overrides it).
+const (
+	PlatformMac     = "mac"
+	PlatformWindows = "windows"
+	PlatformLinux   = "linux"
+)
+
+// NormalizePlatform maps a stored or submitted platform value onto one of
+// PlatformMac / PlatformWindows / PlatformLinux, or "" when unknown (old
+// records and unknown values fall back to the generic logo).
+func NormalizePlatform(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case PlatformMac, "macos", "darwin", "osx", "mac os":
+		return PlatformMac
+	case PlatformWindows, "win", "win32", "windows10", "windows11":
+		return PlatformWindows
+	case PlatformLinux:
+		return PlatformLinux
+	}
+	return ""
 }
 
 // DisplayName is the user label, then the machine's own host name, then the
@@ -119,6 +143,7 @@ func NewRepo(store Store, secrets SecretStore) (*Repo, error) {
 		if !m.AuthMode.Valid() {
 			m.AuthMode = bridgeclient.AuthKey
 		}
+		m.Platform = NormalizePlatform(m.Platform)
 		if m.LastStatus == "" {
 			m.LastStatus = StatusUnknown
 		}
@@ -185,6 +210,32 @@ func (r *Repo) List() []Machine {
 	return out
 }
 
+// Move reorders the machine at index from to index to in display order and
+// saves the list. Out-of-range indices and a no-op move are ignored; a failed
+// save restores the previous order.
+func (r *Repo) Move(from, to int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(r.machines)
+	if from < 0 || from >= n || to < 0 || to >= n || from == to {
+		return nil
+	}
+	prev := make([]Machine, n)
+	copy(prev, r.machines)
+	m := r.machines[from]
+	if from < to {
+		copy(r.machines[from:to], r.machines[from+1:to+1])
+	} else {
+		copy(r.machines[to+1:from+1], r.machines[to:from])
+	}
+	r.machines[to] = m
+	if err := r.saveLocked(); err != nil {
+		copy(r.machines, prev)
+		return err
+	}
+	return nil
+}
+
 // Get returns one machine by id.
 func (r *Repo) Get(id string) (Machine, bool) {
 	r.mu.Lock()
@@ -204,6 +255,7 @@ func (r *Repo) Add(m Machine) (Machine, error) {
 	if !m.AuthMode.Valid() {
 		m.AuthMode = bridgeclient.AuthKey
 	}
+	m.Platform = NormalizePlatform(m.Platform)
 	if m.LastStatus == "" {
 		m.LastStatus = StatusUnknown
 	}
@@ -227,6 +279,7 @@ func (r *Repo) Update(m Machine) error {
 		if r.machines[i].ID == m.ID {
 			m.CreatedAt = r.machines[i].CreatedAt
 			m.UpdatedAt = time.Now().UnixMilli()
+			m.Platform = NormalizePlatform(m.Platform)
 			old := r.machines[i]
 			r.machines[i] = m
 			if err := r.saveLocked(); err != nil {

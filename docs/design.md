@@ -1112,9 +1112,9 @@ cursor-bridge-app/
 
 | 子项 | 状态 | 说明 |
 |---|---|---|
-| 多机错峰轮询 + waiting 检测 + 卡片运行中/等待数 | ✅ | 已提前在 Phase 1 实现（`internal/app/status.go`，15s、并发 4、ETag、仅对最多 2 个 active 会话查 Live） |
-| 前台通知 + 应用内提示、去重、点击打开对应机器/会话 | 🟡 | 仅列表卡片状态与轻提示；无系统通知/去重/深链 |
-| 后台通知（前台服务或 FCM） | ⬜ | 未选型、未实现 |
+| 多机错峰轮询 + waiting 检测 + 卡片运行中/等待数 | ✅ | `internal/app/status.go`，15s、并发 4、ETag；**等待数自 0.2.2 起改由通知 feed 的 pending 不同会话数统计**（全量活跃会话，不再只查前 2 个 `/live`） |
+| 前台通知 + 应用内提示、去重、点击打开对应机器/会话 | ✅ | 0.2.2：任务完成 / 任务失败 / 工具授权 / 等待回答四类系统通知、设置页类型开关、点击直达对应会话（含冷启动）、回前台补发（见 §20.1） |
+| 后台通知（前台服务或 FCM） | ⬜ | 未选型、未实现（已确认本期仅前台实时 + 回前台补发） |
 | 多机地址漂移处理 | 🟡 | 离线状态与错误文案已有；重新扫码/编辑地址流程可用（扫码未真机验证） |
 | 认证续期体验（TOTP 重输、恢复码入口、429 冷却提示） | 🟡 | `needs_auth` 状态 + 编辑页重新验证 + 429 退避/提示；无专门恢复码引导与冷却倒计时 |
 
@@ -1252,3 +1252,62 @@ cursor-bridge-app/
 
 - 设置页操作反馈：`a.flash` 文案只在设备列表视图渲染（`machinesView`），设置页内的即时反馈目前靠行内状态（更新卡片）；「已清除全部保存的凭据」等 flash 需切回设备页可见。可后续统一在根视图显示。
 - 观察：mygo-automation 的无障碍 press 对「检查更新」行未生效（同结构的其他行正常）；真实触摸（坐标 tap）正常，不影响用户。
+
+---
+
+## 20. 消息提醒（系统通知）与设备拖动排序（0.2.2，2026-12-31）
+
+### 20.1 系统通知（四类事件 + 设置页类型管理）
+
+- **完整方案**：桥接仓库 `docs/notifications-design.md`（产品方案、接口契约、实施记录与验收）。服务端依赖 `GET /api/execution/notifications?since=<游标>`（桥接 0.3.83+，旧版 404 时 App 静默降级为无通知）；通知仅由 App 原生 `showNotification` 发出，网页 / 浏览器环境不接入系统通知、不申请权限。
+- **通知类型与文案**：任务完成（`设备名 · 任务完成` / `“会话标题”已完成`）、任务失败（`… · 任务失败` / `“…执行失败：原因`）、工具授权（`… · 等待工具授权` / `“…请求执行命令：npm run build`，子代理加「（子代理）」）、等待回答（`… · 等待你的回答` / `“…：问题（等 N 问）”`）。审批 / 问答按「设备 + 类型 + 会话」聚合成一条，处理完自动关闭；任务完成 / 失败一次性并按事件 id 去重。
+- **实现**：
+  - `internal/bridgeclient`：`NotifyFeed` / `NotifyPending` / `NotifyEvent`、`Client.Notifications(ctx, since)`、`PageURLWithConversation` / `ValidConversationID`（`?shell=1&conversation=<id>`）。
+  - `internal/app/notify.go`（取代旧 `notifyWaiting` / `waiting-<设备ID>` 单类通知）：前台 8 秒轮询（`notifyLoop`，`Power.OnResume` 立即补拉、`Power.OnSuspend` 跳过，并发 4，404 标记旧桥接、429 退避）；每设备状态 `cursor / pending（含 clicked 抑制）/ shown / seen（事件 id 上限 200）/ retryAfter / unsupported`；`reconcileMachineNotify` 纯决策；通知 ID `cbn|<machineID>|<kind>|<conversationID>|<key>`；`HandleNotificationClick` 解析后 `openMachineTarget`（同一设备已打开时复用 WebView `LoadURL` 导航；冷启动沿用 `pendingNotifyOpen` 并存会话 ID）；发送失败写入设置页 hint。
+  - `internal/app/notify_prefs.go`：四类开关全局一套，`userDataDir/notifications.json`（0600、原子写、缺失/损坏/部分文件回退默认全开）；关闭类型立即关闭已显示通知；全关后重开重置游标避免补发旧事件。
+  - `internal/app/status.go`：移除 `/live` 前 2 个活跃会话等待探测；设备行「等待输入」改由 feed `pending` 的不同会话数更新（`setMachineWaiting`）。
+  - `internal/app/list.go` + `icons.go`：设置页「通知」分组为四类开关（`settingsToggleRow`，新增完成 / 失败 / 盾牌 / 问答图标）+「发送测试通知」（按已开启类型列出示例文案）+ 权限失败提示；删除设备 / 清凭据时关闭对应通知状态；关于页文案更新。
+- **测试**：`notify_test.go`（格式化、ID 往返、pending 生命周期、类型开关、事件去重与禁用不补发、偏好存储、点击 / 冷启动待办、等待计数、关闭类型与重置游标、删除设备清理、测试通知、`finishRefresh`）、`ui_test.go`（设置页开关与提示）、`bridgeclient/client_test.go`（feed 解析与 `since`、会话直达 URL）。
+- **模拟器 E2E（API 36 arm64 headless，debug 构建；隔离服务 + 桩 Agent Host + 合成 bridge.db，经 `tunnel-test`）**：
+  - 待审批 / 待问答通知出现且文案正确，设备行「2 个等待输入」；`finish` 完成 / 失败后出现对应通知；
+  - 清除待审批后审批通知自动消失、等待数变 1；
+  - 单条通知真实点击 → 页面 `?shell=1&conversation=conv-q`（CDP 确认加载会话与提问卡片）；审批通知点击后同一 WebView 导航到 `conv-live`；
+  - `am kill` 杀进程后展开通知组点击「pc2 · 等待你的回答」→ 冷启动，WebView 地址 `?shell=1&conversation=conv-q`；
+  - 退后台期间完成任务无通知；回前台后两台设备各自补发 `done|conv-bg` 通知；
+  - 设置页关闭「等待回答」→ `notifications.json` 写 `"question":false`、已显示问答通知立即消失；重开 → 仍待处理的问答通知重新出现；「发送测试通知」弹出「已开启：任务完成、任务失败、工具授权、等待回答。…」；重启 App 偏好保留；
+  - 观察：通知组折叠摘要（`Cursor Bridge · now (4 ⌄)`）直接点按走系统启动应用语义（无 `mygo.notification` extra），需展开分组后点击单条通知；App 在前台时 Android 将通知标记为 SILENT（系统行为）。
+- **未验证 / 限制**：旧版桥接（404）仅单测覆盖未搭旧服务实测；后台 / 锁屏实时提醒未做（已确认本期不做，仅回前台补发，补发窗口 12 小时 / 每次 50 条）。
+
+### 20.2 设备列表拖动排序
+
+- **交互**：≥2 台设备时标题行右侧出现「排序」；进入排序模式后每张卡片固定 54 DIP（间距 8），整卡为垂直 `ui.Draggable`（触屏按下拖动优先于滚动），被拖卡片抬升（`ZIndex(10)` + 阴影 + 强调边框），目标槽位高亮；松手 `Repo.Move(from, to)` 立即保存；标题行「完成」或切到设置页退出。排序模式按一屏约 12 台设备设计（整卡可拖，不提供滚动——已知限制）。
+- **数据**：`internal/profiles/profiles.go` 新增 `Repo.Move(from, to)`（移除并插入到目标槽位、保存失败回滚、越界 / 原地不动忽略；默认设备按 ID 不受顺序影响）。
+- **测试**：`TestRepoMoveOrderAndPersist`、`TestSortReorderTarget`、`TestSortModeViewAndMove`；模拟器实测：添加第二台设备后进入排序，拖动第二张卡片到首位 —— 界面顺序与 `machines.json` 一致（`['pc2', 'chenkangxideMacBook-Pro.local']`），强杀重启后顺序与通知偏好均保留。
+
+---
+
+## 21. 设备图标（平台默认徽标 + 自定义上传）（0.2.2，2026-12-31）
+
+### 21.1 产品行为
+
+- **设备列表**：每行左侧显示 40 DIP 圆角徽标；设备平台类型决定默认徽标——macOS（深灰渐变 + 白色 Apple）、Windows（蓝色渐变 + 白色四格）、Linux（浅银渐变 + Tux 企鹅）；旧记录（无平台字段）显示中性显示器徽标。排序模式卡片同样显示图标（替换原序号）。
+- **新建 / 编辑设备页**：「设备信息」新增「设备平台类型」下拉（macOS / Windows / Linux，默认 macOS，编辑时回显已保存平台）与「设备图标」区：52 DIP 预览 + 状态文字（「<平台> 默认图标」/「自定义图标」）+「选择图片」+ 自定义时的「恢复默认」。切换平台时默认徽标实时切换。
+- **自定义上传**：点「选择图片」拉起系统照片选择器（Photo Picker，无需存储权限）；选中后居中裁成方形并缩放为 160×160 PNG 作为预览；保存设备时写入 `userDataDir/logos/<设备ID>.png`（0600）；删除设备时清理该文件；「恢复默认」在保存时删除文件并回到平台徽标。
+- 只支持 JPG / PNG / GIF / WebP 图片（HEIC 等提示换图）；单文件上限 16MB、源尺寸上限 12000px。
+
+### 21.2 实现
+
+- `internal/profiles/profiles.go`：`Machine` 新增 `platform`（`mac` / `windows` / `linux`），`NormalizePlatform` 归一化（macos/darwin/osx→mac，win/win32→windows 等；未知→空，显示中性徽标）；加载 / 新增 / 更新时归一化。
+- `internal/app/assets/logos/{macos,windows,linux,default}.svg`（全彩 SVG 徽标，`go:embed`）；`internal/app/logo.go`：`defaultLogoSVG` / `labelForPlatform` / `platformFromLabel`、`processLogoImage`（解码 → 居中裁方 → `x/image/draw` CatmullRom 缩放到 160 → PNG 编码；空/超大/非法输入返回中文错误）、App 侧 `logoDir` / `logoCache` 与 `customLogoSource` / `hasCustomLogo` / `machineLogoSource` / `setMachineLogo`（临时文件 + rename 原子写，同步缓存）/ `removeMachineLogo` / `machineLogoTile`；`readLogoFile` 预检查文件大小。
+- `internal/app/editor.go`：`platformCh` + `ui.Select`；`logoField`（预览 / 状态 / 选择图片 / 恢复默认 / 错误提示）；`pickLogo` 调 `imagepicker.Pick`（插件导入即自动纳入构建；等待用户选择故另起 goroutine，3 分钟超时，完成后 `uiUpdate` 回到主线程解码预览）；`resetLogo`；`editorInput` 携带 platform / logo 字段；`apply` 保存 `Platform`，并在保存成功后执行 `saveLogo`（新增与编辑共用；失败仅提示不阻塞设备保存）。
+- `internal/app/list.go`：`machineRow` 改为自绘列表行（内嵌 `mobile.SwipeRow` 左滑编辑/删除）：Logo 40 + 标题/副标题 `MaxLines(1)` 省略号 + 状态列 + chevron + `mobile.Ink` 波纹（长主机名不再换行撑高行）；`machineSortRow` 左侧 32 DIP 图标；`removeMachine` 调 `removeMachineLogo`。
+- 依赖：`go.mod` 将 `golang.org/x/image` 升为直接依赖（缩放与 WebP 解码）；`go.sum` 由 `go mod tidy` 更新。
+- 测试：`logo_test.go`（默认徽标可渲染且互异、平台标签往返、`processLogoImage` 裁剪/缩放/拒绝空与超大、logo 存取/跨实例读盘/删除回退）；`ui_test.go` 新增 `TestEditorPlatformAndLogoSections`（平台/图标区文案、切换平台更新默认标签、自定义与恢复默认、已有自定义图标回显）；profiles 平台归一化。
+
+### 21.3 模拟器验收（API 36 arm64 headless，debug 构建）
+
+- 旧记录两台设备显示中性显示器徽标；编辑 `pc2` 选择 Windows → 编辑页预览实时切为 Windows 徽标、文案「Windows 默认图标」→ 保存后列表显示 Windows 徽标，`machines.json` 写入 `"platform":"windows"`。
+- 新建 `tb` 选择 Linux（平台下拉实时带出企鹅徽标）→ 保存后列表显示 Linux 徽标，`"platform":"linux"`。
+- 推送测试图到相册后编辑 `pc2` → 选择图片 → 系统 Photo Picker 选中 → 编辑页显示裁剪为方形的自定义预览与「恢复默认」→ 保存后列表显示自定义图标，`files/Cursor Bridge/logos/<设备ID>.png` 落盘（11 KB）。
+- 编辑中「恢复默认」→ 文案与预览回到 Windows 徽标 → 保存后图标文件删除、列表回到 Windows 徽标。
+- 排序模式卡片显示对应设备图标，拖动排序不受影响。

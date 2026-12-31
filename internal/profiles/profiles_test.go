@@ -232,3 +232,60 @@ func TestSortByCreatedDesc(t *testing.T) {
 		t.Fatalf("sorted = %+v", list)
 	}
 }
+
+func TestRepoMoveOrderAndPersist(t *testing.T) {
+	repo, store, _ := newTestRepo(t)
+	var ids []string
+	for _, name := range []string{"A", "B", "C", "D"} {
+		m, err := repo.Add(Machine{Label: name, BaseURL: "https://" + name + ".example.com", AuthMode: bridgeclient.AuthKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+	}
+	if err := repo.SetDefaultID(ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	labels := func(r *Repo) string {
+		var s string
+		for _, m := range r.List() {
+			s += m.Label
+		}
+		return s
+	}
+	// Move to a later index: the moved machine takes the target slot.
+	if err := repo.Move(0, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(repo); got != "BCAD" {
+		t.Fatalf("after Move(0,2) = %q", got)
+	}
+	// Move to an earlier index.
+	if err := repo.Move(3, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(repo); got != "BDCA" {
+		t.Fatalf("after Move(3,1) = %q", got)
+	}
+	// The default machine is by id, not by position.
+	if repo.DefaultID() != ids[1] {
+		t.Fatalf("default = %q", repo.DefaultID())
+	}
+	// Out of range and no-op moves leave the order alone.
+	for _, mv := range [][2]int{{-1, 0}, {0, 9}, {4, 0}, {2, 2}} {
+		if err := repo.Move(mv[0], mv[1]); err != nil {
+			t.Fatalf("Move(%d,%d): %v", mv[0], mv[1], err)
+		}
+	}
+	if got := labels(repo); got != "BDCA" {
+		t.Fatalf("after no-op moves = %q", got)
+	}
+	// The new order survives a reload from the store.
+	reloaded, err := NewRepo(store, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(reloaded); got != "BDCA" {
+		t.Fatalf("reloaded order = %q", got)
+	}
+}

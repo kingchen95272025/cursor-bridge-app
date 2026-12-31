@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -107,6 +108,25 @@ func IsLoopback(baseURL string) bool {
 // the host instead of opening the page's own sidebar).
 func PageURL(baseURL string) string {
 	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/?shell=1"
+}
+
+// conversationIDPattern mirrors the execution page's CONVERSATION_ID rule.
+var conversationIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,160}$`)
+
+// ValidConversationID reports whether id is a conversation id the execution
+// service and page accept (letters, digits, _ . : - up to 160 chars).
+func ValidConversationID(id string) bool { return conversationIDPattern.MatchString(id) }
+
+// PageURLWithConversation is the remote-control page address targeted at one
+// conversation: ?shell=1 plus ?conversation=<id>, which the page opens
+// directly (the shell back gesture still returns to the list). An invalid id
+// falls back to the plain page address.
+func PageURLWithConversation(baseURL, conversationID string) string {
+	base := PageURL(baseURL)
+	if !ValidConversationID(conversationID) {
+		return base
+	}
+	return base + "&conversation=" + url.QueryEscape(conversationID)
 }
 
 // FriendlyError turns a client error into a short Chinese message for the UI.

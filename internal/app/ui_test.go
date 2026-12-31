@@ -1,6 +1,9 @@
 package app
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +176,170 @@ func TestCookieSeedScript(t *testing.T) {
 	}
 	if s := a.cookieSeedScript(m); s != "" {
 		t.Errorf("cookie of another origin should not be seeded: %s", s)
+	}
+}
+
+func TestSettingsNotifyTypeSwitchesAndHints(t *testing.T) {
+	a, _ := testAppWithRepo(t)
+	a.notifyCapable = true
+	a.notifyPrefs = newNotifyPrefsStore(t.TempDir())
+	a.tab = 1
+	tt := ui.NewTester(a.view, 390, 800)
+	for _, want := range []string{"任务完成", "会话回复完成时提醒", "任务失败", "工具授权（审批）", "等待回答（问答）", "发送测试通知"} {
+		if !tt.HasText(want) {
+			t.Errorf("notify switch row missing %q in %v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("当前环境不支持系统通知") {
+		t.Error("capable runtime should not show the unsupported hint")
+	}
+	// A failed delivery shows the permission hint in the group.
+	a.setNotifyIssue("通知发送失败：mygo: notifications are not allowed")
+	tt.Frame()
+	for _, want := range []string{"系统通知权限未开启或发送失败", "mygo: notifications are not allowed"} {
+		if !tt.HasText(want) {
+			t.Errorf("permission hint missing %q in %v", want, tt.Texts())
+		}
+	}
+
+	// Without a capable runtime the group explains system notifications are App-only.
+	a2, _ := testAppWithRepo(t)
+	a2.tab = 1
+	tt2 := ui.NewTester(a2.view, 390, 800)
+	for _, want := range []string{"当前环境不支持系统通知", "网页与浏览器环境不会发送系统通知"} {
+		if !tt2.HasText(want) {
+			t.Errorf("unsupported hint missing %q in %v", want, tt2.Texts())
+		}
+	}
+}
+
+func TestSortReorderTarget(t *testing.T) {
+	cases := []struct {
+		index, count int
+		off          float32
+		want         int
+	}{
+		{0, 4, 0, 0},
+		{0, 4, 20, 0},
+		{0, 4, 40, 1},
+		{0, 4, -100, 0},
+		{3, 4, 100, 3},
+		{2, 4, -40, 1},
+		{1, 1, 0, 0},
+		{0, 0, 10, 0},
+	}
+	for _, tc := range cases {
+		if got := sortReorderTarget(tc.index, tc.count, tc.off); got != tc.want {
+			t.Errorf("sortReorderTarget(%d,%d,%v) = %d, want %d", tc.index, tc.count, tc.off, got, tc.want)
+		}
+	}
+}
+
+func TestSortModeViewAndMove(t *testing.T) {
+	a, repo := testAppWithRepo(t)
+	for _, name := range []string{"甲机", "乙机", "丙机"} {
+		if _, err := repo.Add(profiles.Machine{Label: name, BaseURL: "https://cursor.example.com", LastStatus: profiles.StatusOnline}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt := ui.NewTester(a.view, 390, 800)
+	if !tt.HasText("排序") {
+		t.Fatalf("sort toggle missing with devices: %v", tt.Texts())
+	}
+	if err := tt.Click("排序"); err != nil {
+		t.Fatalf("click sort: %v", err)
+	}
+	if !a.sortMode {
+		t.Fatal("sort mode not entered")
+	}
+	tt.Frame()
+	for _, want := range []string{"完成", "按住设备卡片上下拖动调整顺序，松手后自动保存", "甲机", "乙机", "丙机"} {
+		if !tt.HasText(want) {
+			t.Errorf("sort view missing %q in %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("click done: %v", err)
+	}
+	if a.sortMode {
+		t.Fatal("sort mode not left")
+	}
+	// Releasing a dragged card commits the move to the saved list.
+	a.moveMachine(0, 2)
+	got := repo.List()
+	if got[0].Label != "乙机" || got[1].Label != "丙机" || got[2].Label != "甲机" {
+		t.Fatalf("order after move = %q,%q,%q", got[0].Label, got[1].Label, got[2].Label)
+	}
+}
+
+func TestEditorPlatformAndLogoSections(t *testing.T) {
+	a, repo := testAppWithRepo(t)
+	a.logoDir = t.TempDir()
+	a.logoCache = map[string]ui.ImageSource{}
+	e := &editor{app: a, modeCh: authModeLabels[0], platformCh: platformLabels[0], setDefault: true}
+	tt := ui.NewTester(e.view, 390, 1000)
+	for _, want := range []string{"设备平台类型", "macOS", "设备图标", "macOS 默认图标", "选择图片", "随设备平台自动带出，也可上传图片自定义"} {
+		if !tt.HasText(want) {
+			t.Errorf("editor missing %q in %v", want, tt.Texts())
+		}
+	}
+	// The platform selector drives the default badge label.
+	e.platformCh = "Windows"
+	tt.Frame()
+	if !tt.HasText("Windows 默认图标") {
+		t.Errorf("platform switch did not update the logo label: %v", tt.Texts())
+	}
+	if !tt.HasText("设备图标") {
+		t.Fatal("logo section disappeared")
+	}
+	// Custom preview: the label and reset action switch over.
+	e.logoChanged = true
+	e.logoBytes = []byte("png")
+	e.logoSource = defaultLogoSVG("")
+	tt.Frame()
+	if !tt.HasText("自定义图标") || !tt.HasText("恢复默认") {
+		t.Errorf("custom logo state missing: %v", tt.Texts())
+	}
+	if !e.customLogoActive() {
+		t.Error("custom logo should be active")
+	}
+	e.resetLogo()
+	tt.Frame()
+	if e.customLogoActive() || !tt.HasText("Windows 默认图标") {
+		t.Errorf("reset did not return to the platform badge: active=%v texts=%v", e.customLogoActive(), tt.Texts())
+	}
+	if tt.HasText("恢复默认") {
+		t.Error("reset button should hide once the default is active")
+	}
+
+	// Editing a machine that has a saved custom logo shows it until cleared.
+	m, err := repo.Add(profiles.Machine{Label: "书房电脑", BaseURL: "https://cursor.example.com", Platform: profiles.PlatformLinux})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for i := range img.Pix {
+		img.Pix[i] = 120
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setMachineLogo(m.ID, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	e2 := &editor{app: a, editID: m.ID, hasExisting: true, existing: m, modeCh: authModeLabels[0], platformCh: labelForPlatform(m.Platform)}
+	if !e2.customLogoActive() || e2.logoPreview() == nil {
+		t.Error("existing custom logo should be previewed")
+	}
+	e2.resetLogo()
+	if e2.customLogoActive() {
+		t.Error("cleared logo should no longer be active")
+	}
+	if e2.logoPreview() != defaultLogoSVG(profiles.PlatformLinux) {
+		t.Error("cleared logo should preview the platform default")
+	}
+	if e2.logoLabel() != "Linux 默认图标" {
+		t.Errorf("label after clear = %q", e2.logoLabel())
 	}
 }

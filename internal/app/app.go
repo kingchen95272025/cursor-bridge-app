@@ -58,6 +58,28 @@ type App struct {
 	// pendingNotifyOpen is the device a notification tap asked for before
 	// Start finished (the tap launched the app); empty when none.
 	pendingNotifyOpen atomic.Value
+
+	// Device list drag reorder (sort mode, see list.go): whether the list is
+	// in reorder mode, which card is being dragged, and each card's live
+	// drag offset (Draggable needs one offset per card).
+	sortMode    bool
+	sortDragID  string
+	sortOffsets map[string]*ui.Point
+
+	// Device logos (logo.go): custom logo PNGs under userDataDir/logos,
+	// decoded once and cached by machine id.
+	logoDir   string
+	logoMu    sync.Mutex
+	logoCache map[string]ui.ImageSource
+
+	// Notifications (notify.go / notify_prefs.go).
+	notifyPrefs   *notifyPrefsStore
+	notifyCapable bool // mygo.NotificationsSupported(), set in Start
+	notifySink    notifySink
+	notifyMu      sync.Mutex
+	notifyStates  map[string]*machineNotify
+	notifyPolling bool
+	notifyIssue   string
 }
 
 const (
@@ -77,6 +99,15 @@ func New() *App {
 // status monitor. It is called from mygo.App.WhenReady.
 func (a *App) Start() error {
 	dir := userDataDir()
+	a.logoDir = filepath.Join(dir, "logos")
+	a.logoMu.Lock()
+	a.logoCache = map[string]ui.ImageSource{}
+	a.logoMu.Unlock()
+	a.notifyPrefs = newNotifyPrefsStore(dir)
+	a.notifyCapable = mygo.NotificationsSupported()
+	a.notifyMu.Lock()
+	a.notifyStates = map[string]*machineNotify{}
+	a.notifyMu.Unlock()
 	store := &profiles.FileStore{Path: filepath.Join(dir, "machines.json")}
 	repo, err := profiles.NewRepo(store, mygoSecrets{})
 	if err != nil {
@@ -113,13 +144,16 @@ func (a *App) Start() error {
 	mygo.Power.OnResume(func() {
 		a.suspended.Store(false)
 		a.startRefresh(true)
+		a.startNotifyPoll()
 	})
 
 	a.started.Store(true)
 	a.openPendingNotification()
 
 	go a.loop()
+	go a.notifyLoop()
 	a.startRefresh(true)
+	a.startNotifyPoll()
 	return nil
 }
 
@@ -169,12 +203,11 @@ func (a *App) ensureRuntimeLocked(m profiles.Machine) *runtimeMachine {
 		client = nil
 	}
 	rt = &runtimeMachine{
-		client:   client,
-		baseURL:  m.BaseURL,
-		mode:     m.AuthMode,
-		status:   m.LastStatus,
-		lastErr:  m.LastError,
-		liveWait: map[string]bool{},
+		client:  client,
+		baseURL: m.BaseURL,
+		mode:    m.AuthMode,
+		status:  m.LastStatus,
+		lastErr: m.LastError,
 	}
 	a.runtimes[m.ID] = rt
 	return rt

@@ -14,12 +14,10 @@ import (
 
 // runtimeMachine is the in-memory state for one machine while the app runs.
 type runtimeMachine struct {
-	client   *bridgeclient.Client
-	baseURL  string
-	mode     bridgeclient.AuthMode
-	etag     string
-	liveETag map[string]string
-	liveWait map[string]bool
+	client  *bridgeclient.Client
+	baseURL string
+	mode    bridgeclient.AuthMode
+	etag    string
 
 	status     string
 	lastErr    string
@@ -124,14 +122,6 @@ func (a *App) refreshOne(m profiles.Machine, force bool) {
 	rt.checkedAt = now
 	client := rt.client
 	etag := rt.etag
-	liveETags := make(map[string]string, len(rt.liveETag))
-	for k, v := range rt.liveETag {
-		liveETags[k] = v
-	}
-	liveWait := make(map[string]bool, len(rt.liveWait))
-	for k, v := range rt.liveWait {
-		liveWait[k] = v
-	}
 	repo := a.repo
 	home := a.home
 	a.mu.Unlock()
@@ -149,7 +139,7 @@ func (a *App) refreshOne(m profiles.Machine, force bool) {
 	if err != nil {
 		status, message, retry := classifyStatus(m, err, now)
 		_ = repo.MarkStatus(m.ID, status, message, bridgeclient.Host{}, 0)
-		a.finishRefresh(m.ID, status, message, -1, -1, "", nil, nil, retry)
+		a.finishRefresh(m.ID, status, message, -1, "", retry)
 		if home != nil {
 			home.Update(func() {})
 		}
@@ -158,69 +148,28 @@ func (a *App) refreshOne(m profiles.Machine, force bool) {
 
 	host := ov.Host
 	active := -1
-	waiting := -1
 	newETag := ""
 	if !ov.Unchanged {
 		newETag = ov.ETag
 		active = len(ov.Active)
-		waiting = 0
-		// Check up to two running conversations for pending AskQuestion /
-		// approval interactions (waiting = the user needs to act).
-		limit := len(ov.Active)
-		if limit > 2 {
-			limit = 2
-		}
-		for i := 0; i < limit; i++ {
-			id := ov.Active[i].ID
-			if id == "" {
-				continue
-			}
-			live, lerr := client.Live(ctx, id, liveETags[id])
-			if lerr != nil {
-				if liveWait[id] {
-					waiting++
-				}
-				continue
-			}
-			if live.Unchanged {
-				if liveWait[id] {
-					waiting++
-				}
-				continue
-			}
-			w := live.Waiting()
-			liveETags[id] = live.ETag
-			liveWait[id] = w
-			if live.Host.Name != "" && live.Host.Name != host.Name {
-				host = live.Host
-			}
-			if w {
-				waiting++
-			}
-		}
 	}
 	seen := time.Now().UnixMilli()
 	_ = repo.MarkStatus(m.ID, profiles.StatusOnline, "", host, seen)
-	if a.finishRefresh(m.ID, profiles.StatusOnline, "", active, waiting, newETag, liveETags, liveWait, time.Time{}) && waiting >= 0 {
-		// The waiting count changed: post, refresh or close the device's
-		// system notification (off this goroutine's lock, never under a.mu).
-		go a.notifyWaiting(m, waiting)
-	}
+	a.finishRefresh(m.ID, profiles.StatusOnline, "", active, newETag, time.Time{})
 	if home != nil {
 		home.Update(func() {})
 	}
 }
 
-// finishRefresh applies a refresh outcome to the runtime map. active/waiting
-// of -1 keep their previous values; newETag == "" keeps the previous ETag.
-// It reports whether the waiting count changed, which decides whether the
-// device's waiting notification is shown, updated or closed.
-func (a *App) finishRefresh(id, status, message string, active, waiting int, newETag string, liveETags map[string]string, liveWait map[string]bool, retryAfter time.Time) (notify bool) {
+// finishRefresh applies a refresh outcome to the runtime map. active of -1
+// keeps the previous value; newETag == "" keeps the previous ETag. The waiting
+// count is maintained by the notification feed (pollNotifyMachine).
+func (a *App) finishRefresh(id, status, message string, active int, newETag string, retryAfter time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rt := a.runtimes[id]
 	if rt == nil {
-		return false
+		return
 	}
 	rt.busy = false
 	rt.status = status
@@ -228,21 +177,10 @@ func (a *App) finishRefresh(id, status, message string, active, waiting int, new
 	if active >= 0 {
 		rt.active = active
 	}
-	if waiting >= 0 {
-		notify = waiting != rt.waiting
-		rt.waiting = waiting
-	}
 	if newETag != "" {
 		rt.etag = newETag
 	}
-	if liveETags != nil {
-		rt.liveETag = liveETags
-	}
-	if liveWait != nil {
-		rt.liveWait = liveWait
-	}
 	rt.retryAfter = retryAfter
-	return notify
 }
 
 // classifyStatus maps a client error to a machine status and a short message.

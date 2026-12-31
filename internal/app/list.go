@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -44,10 +45,17 @@ func (a *App) view(c *ui.Context) {
 		// reserves 48dp for a back button, which left a blank on the left).
 		ui.Row(c).FillWidth().Height(52).AlignItems(ui.Center).PaddingX(16).Children(func() {
 			ui.Text(c, title).FontSize(22).FontWeight(600)
+			if a.tab == 0 {
+				a.sortToggleButton(c)
+			}
 		})
 		ui.Box(c).Grow(1).Basis(0).FillWidth().Children(func() {
 			if a.tab == 0 {
-				a.machinesView(c)
+				if a.sortMode {
+					a.machinesSortView(c)
+				} else {
+					a.machinesView(c)
+				}
 			} else {
 				a.settingsView(c)
 			}
@@ -93,6 +101,221 @@ func (a *App) tabButton(c *ui.Context, idx int, label string, draw func(p *ui.Pa
 	})
 	if item.Clicked() && !active {
 		a.tab = idx
+		if idx != 0 {
+			a.leaveSortMode()
+		}
+	}
+}
+
+// leaveSortMode clears the device list reorder mode and its drag state.
+func (a *App) leaveSortMode() {
+	a.sortMode = false
+	a.sortDragID = ""
+	for id, p := range a.sortOffsets {
+		*p = ui.Point{}
+		delete(a.sortOffsets, id)
+	}
+}
+
+// Device list drag reorder: in sort mode cards have a fixed height so the
+// vertical drag offset maps straight onto slot indices, and each card is a
+// vertical Draggable (touch drags reorder instead of scrolling).
+const (
+	sortRowHeight = 54 // DIP, fixed: the drag offset maps to slot indices
+	sortRowGap    = 8
+	sortRowSlot   = sortRowHeight + sortRowGap
+)
+
+// sortReorderTarget maps the vertical drag offset of the card at index (of
+// count cards, one every sortRowSlot) to the slot it would land in.
+func sortReorderTarget(index, count int, offsetY float32) int {
+	if count <= 0 {
+		return 0
+	}
+	target := index + int(math.Round(float64(offsetY/sortRowSlot)))
+	if target < 0 {
+		target = 0
+	}
+	if target > count-1 {
+		target = count - 1
+	}
+	return target
+}
+
+// sortOffsetFor returns the persistent drag offset of one card (Draggable
+// writes into it; each card needs its own, a shared one would move them all).
+func (a *App) sortOffsetFor(id string) *ui.Point {
+	if a.sortOffsets == nil {
+		a.sortOffsets = map[string]*ui.Point{}
+	}
+	p := a.sortOffsets[id]
+	if p == nil {
+		p = &ui.Point{}
+		a.sortOffsets[id] = p
+	}
+	return p
+}
+
+func (a *App) sortOffsetY(id string) float32 {
+	if p := a.sortOffsets[id]; p != nil {
+		return p.Y
+	}
+	return 0
+}
+
+func (a *App) resetSortOffset(id string) {
+	if p := a.sortOffsets[id]; p != nil {
+		*p = ui.Point{}
+	}
+}
+
+// sortToggleButton is the title-row text button entering or leaving the
+// device reorder mode ("排序" / "完成"); it shows with at least two devices.
+func (a *App) sortToggleButton(c *ui.Context) {
+	t := c.Theme()
+	a.mu.Lock()
+	repo := a.repo
+	a.mu.Unlock()
+	if repo == nil || (len(repo.List()) < 2 && !a.sortMode) {
+		return
+	}
+	label := "排序"
+	if a.sortMode {
+		label = "完成"
+	}
+	ui.Box(c).Grow(1).Basis(0)
+	btn := ui.Row(c.Key("sortToggle")).Padding(6, 12).Radius(12).Role(ui.RoleButton).Label(label)
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(14).FontWeight(600).TextColor(t.Accent)
+	})
+	if btn.Clicked() {
+		if a.sortMode {
+			a.leaveSortMode()
+		} else {
+			a.sortMode = true
+			a.sortDragID = ""
+			for _, p := range a.sortOffsets {
+				*p = ui.Point{}
+			}
+		}
+	}
+}
+
+// machinesSortView is the device list in reorder mode: one fixed-height card
+// per device that a finger drags vertically. While a card is dragged, the
+// card it would land on shows an accent border; releasing saves the new order
+// (Repo.Move). Touch drags reorder instead of scrolling, so the mode fits the
+// handful of devices a user keeps (about a dozen fit a phone screen).
+func (a *App) machinesSortView(c *ui.Context) {
+	t := c.Theme()
+	items := a.snapshotMachines()
+	n := len(items)
+	if n == 0 {
+		a.leaveSortMode()
+		a.machinesView(c)
+		return
+	}
+	dragIndex := -1
+	for i, it := range items {
+		if it.Machine.ID == a.sortDragID {
+			dragIndex = i
+			break
+		}
+	}
+	if a.sortDragID != "" && dragIndex < 0 {
+		// The dragged device vanished (deleted elsewhere): drop the state.
+		a.resetSortOffset(a.sortDragID)
+		a.sortDragID = ""
+	}
+	targetIndex := -1
+	if dragIndex >= 0 {
+		targetIndex = sortReorderTarget(dragIndex, n, a.sortOffsetY(a.sortDragID))
+	}
+	ui.Column(c).Fill().Children(func() {
+		ui.Text(c, "按住设备卡片上下拖动调整顺序，松手后自动保存").FontSize(12).TextColor(t.TextMuted).Padding(4, 16, 8, 16)
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(4, 16, 40, 16).Gap(sortRowGap).Children(func() {
+				for i, it := range items {
+					a.machineSortRow(c, it, i, n, dragIndex, targetIndex)
+				}
+			})
+		})
+	})
+}
+
+// machineSortRow is one card of the reorder list. The card itself is the
+// vertical Draggable: a press inside it takes the drag (touch does not scroll),
+// the offset is bounded to the first and last slot, and DragEnded commits the
+// move through Repo.Move.
+func (a *App) machineSortRow(c *ui.Context, it machineItem, index, count, dragIndex, targetIndex int) {
+	t := c.Theme()
+	id := it.Machine.ID
+	offset := a.sortOffsetFor(id)
+	row := ui.Row(c.Key("sort|"+id)).FillWidth().Height(sortRowHeight).Background(t.Surface).
+		Radius(14).Border(1, t.Border).PaddingX(14).AlignItems(ui.Center).Gap(10)
+	bounds := &ui.Rect{Y: -float32(index) * sortRowSlot, H: float32(count-1) * sortRowSlot}
+	row.Draggable(offset, ui.DraggableOptions{Axis: ui.Vertical, Bounds: bounds, Rigid: true})
+	dragging := row.Dragging()
+	_, _, ended := row.DragEnded()
+	switch {
+	case dragging:
+		a.sortDragID = id
+		row.ZIndex(10).Shadow(0, 8, 18, 0, t.Accent.Alpha(0.22)).Border(1.5, t.Accent)
+	case ended && a.sortDragID == id:
+		target := sortReorderTarget(index, count, offset.Y)
+		a.sortDragID = ""
+		*offset = ui.Point{}
+		if target != index {
+			a.moveMachine(index, target)
+		}
+	case a.sortDragID == id:
+		// The press was cancelled: the card springs back, drop the state.
+		a.sortDragID = ""
+		*offset = ui.Point{}
+	}
+	if targetIndex == index && dragIndex >= 0 && targetIndex != dragIndex {
+		row.Border(1.5, t.Accent)
+	}
+	row.Children(func() {
+		a.machineLogoTile(c, it.Machine, 32)
+		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+			ui.Text(c, it.Machine.DisplayName()).FontSize(15).FontWeight(500).NoWrap()
+			line := statusText(it.Status)
+			color := statusColor(t, it.Status)
+			if it.Waiting > 0 {
+				line += fmt.Sprintf(" · %d 个等待输入", it.Waiting)
+			} else if it.Active > 0 {
+				line += fmt.Sprintf(" · %d 个运行中", it.Active)
+			}
+			ui.Text(c, line).FontSize(12).TextColor(color).NoWrap()
+		})
+		// Drag handle: three short bars on the right (the whole card drags).
+		ui.Box(c).Size(24, 24).Draw(func(p *ui.Painter, r ui.Rect) {
+			cx := r.X + r.W/2
+			cy := r.Y + r.H/2
+			for _, dy := range []float32{-5, 0, 5} {
+				p.Fill(ui.Rect{X: cx - 7, Y: cy + dy - 1, W: 14, H: 2}, t.TextMuted, 1)
+			}
+		})
+	})
+}
+
+// moveMachine saves one drag release: reorder the machine list and repaint.
+// It runs inside a view build (DragEnded), so the repaint is posted.
+func (a *App) moveMachine(from, to int) {
+	a.mu.Lock()
+	repo := a.repo
+	home := a.home
+	a.mu.Unlock()
+	if repo == nil {
+		return
+	}
+	if err := repo.Move(from, to); err != nil {
+		go a.flash("保存设备顺序失败：" + err.Error())
+		return
+	}
+	if home != nil {
+		go home.Update(func() {})
 	}
 }
 
@@ -212,24 +435,36 @@ func (a *App) machineRow(c *ui.Context, it machineItem) {
 	subtitle := rowSubtitle(it)
 
 	content := func() {
-		row := mobile.ListRow(c, mobile.RowOptions{
-			Title:    title,
-			Subtitle: subtitle,
-			Trailing: func() {
-				ui.Column(c).AlignItems(ui.End).Gap(2).Children(func() {
-					if it.IsDefault {
-						ui.Text(c, "默认").FontSize(10.5).FontWeight(600).TextColor(t.Accent)
-					}
-					ui.Text(c, label).FontSize(12).TextColor(color)
-					if it.Waiting > 0 {
-						ui.Textf(c, "%d 个等待输入", it.Waiting).FontSize(11).TextColor(t.Warning)
-					} else if it.Active > 0 {
-						ui.Textf(c, "%d 个运行中", it.Active).FontSize(11).TextColor(t.Accent)
-					}
-				})
-			},
-			Disclosure: true,
+		// Custom row (instead of mobile.ListRow) so the logo badge sits on the
+		// left and long host names stay on one line (ellipsis).
+		rowLabel := title
+		if subtitle != "" {
+			rowLabel += ", " + subtitle
+		}
+		row := ui.Row(c).FillWidth().MinHeight(56).AlignItems(ui.Center).Padding(10, 14).Gap(12).
+			Role(ui.RoleButton).Label(rowLabel)
+		row.Children(func() {
+			a.machineLogoTile(c, it.Machine, 40)
+			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(16).MaxLines(1)
+				if subtitle != "" {
+					ui.Text(c, subtitle).FontSize(14).TextColor(t.TextMuted).MaxLines(1)
+				}
+			})
+			ui.Column(c).AlignItems(ui.End).Gap(2).Children(func() {
+				if it.IsDefault {
+					ui.Text(c, "默认").FontSize(10.5).FontWeight(600).TextColor(t.Accent)
+				}
+				ui.Text(c, label).FontSize(12).TextColor(color)
+				if it.Waiting > 0 {
+					ui.Textf(c, "%d 个等待输入", it.Waiting).FontSize(11).TextColor(t.Warning)
+				} else if it.Active > 0 {
+					ui.Textf(c, "%d 个运行中", it.Active).FontSize(11).TextColor(t.Accent)
+				}
+			})
+			ui.Text(c, "›").FontSize(20).TextColor(t.TextMuted)
 		})
+		mobile.Ink(row)
 		if row.Clicked() {
 			a.openMachine(id)
 		}
@@ -318,6 +553,8 @@ func (a *App) removeMachine(id string) {
 	}
 	clearWebViewCookie(m.BaseURL)
 	a.dropRuntime(id)
+	a.dropNotifyState(id)
+	a.removeMachineLogo(id)
 	a.flash("已删除「" + m.DisplayName() + "」")
 	if home != nil {
 		home.Update(func() {})
@@ -358,14 +595,70 @@ func (a *App) settingsView(c *ui.Context) {
 			})
 
 			settingsGroup(c, "通知", func() {
+				if !a.notificationsAvailable() {
+					ui.Column(c).Padding(12, 14).Gap(6).Children(func() {
+						ui.Text(c, "当前环境不支持系统通知").FontSize(13).FontWeight(500)
+						ui.Text(c, "系统通知只在 App 运行时生效；网页与浏览器环境不会发送系统通知。").FontSize(12).TextColor(t.TextMuted)
+					})
+					return
+				}
+				prefs := a.notifyPrefsSnapshot()
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyDone",
+					icon:     iconDone,
+					tint:     t.Success,
+					title:    "任务完成",
+					subtitle: "会话回复完成时提醒",
+					value:    prefs.Done,
+					onChange: func(on bool) { a.setNotifyPref(NotifyDone, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyFailed",
+					icon:     iconAlert,
+					tint:     t.Danger,
+					title:    "任务失败",
+					subtitle: "会话执行失败或出错时提醒",
+					value:    prefs.Failed,
+					onChange: func(on bool) { a.setNotifyPref(NotifyFailed, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyApproval",
+					icon:     iconShield,
+					tint:     t.Warning,
+					title:    "工具授权（审批）",
+					subtitle: "等待你批准命令、写文件等操作时提醒",
+					value:    prefs.Approval,
+					onChange: func(on bool) { a.setNotifyPref(NotifyApproval, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyQuestion",
+					icon:     iconQuestion,
+					tint:     t.Accent,
+					title:    "等待回答（问答）",
+					subtitle: "会话向你提问等待回答时提醒",
+					value:    prefs.Question,
+					onChange: func(on bool) { a.setNotifyPref(NotifyQuestion, on) },
+				})
+				settingsDivider(c)
 				a.settingsRow(c, settingsRowOptions{
 					key:      "testNotify",
 					icon:     iconBell,
 					tint:     t.Accent,
 					title:    "发送测试通知",
-					subtitle: "有会话等待你回答时发送系统通知，点击通知进入对应设备",
+					subtitle: "按已开启的类型发送示例通知；首次会请求系统通知权限",
 					onClick:  func() { go a.sendTestNotification() },
 				})
+				if issue := a.notifyIssueText(); issue != "" {
+					settingsDivider(c)
+					ui.Column(c).Padding(12, 14).Gap(4).Children(func() {
+						ui.Text(c, "系统通知权限未开启或发送失败").FontSize(13).FontWeight(500).TextColor(t.Warning)
+						ui.Text(c, issue).FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, "请在系统设置 › 应用 › Cursor Bridge › 通知中允许，然后返回再试。").FontSize(12).TextColor(t.TextMuted)
+					})
+				}
 			})
 
 			settingsGroup(c, "更新", func() {
@@ -489,6 +782,52 @@ func settingsPill(c *ui.Context, label string, color ui.Color) func() {
 	}
 }
 
+type settingsToggleOptions struct {
+	key      string
+	icon     *ui.SVG
+	tint     ui.Color
+	title    string
+	subtitle string
+	value    bool
+	onChange func(bool)
+}
+
+// settingsToggleRow is one notification-type switch inside a settings card:
+// the same icon badge + title + subtitle as settingsRow, with a switch as the
+// trailing control instead of a chevron. The switch works on a local copy and
+// reports the new value through onChange.
+func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
+	t := c.Theme()
+	label := o.title
+	if o.subtitle != "" {
+		label += ", " + o.subtitle
+	}
+	ctx := c
+	if o.key != "" {
+		ctx = c.Key(o.key)
+	}
+	v := o.value
+	row := ui.Row(ctx).FillWidth().Padding(12, 14).AlignItems(ui.Center).Gap(12).
+		Role(ui.RoleButton).Label(label)
+	row.Children(func() {
+		if o.icon != nil {
+			ui.Box(c).Size(34, 34).Radius(10).Background(o.tint.Alpha(0.12)).
+				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Icon(c, o.icon).FontSize(18).TextColor(o.tint)
+			})
+		}
+		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+			ui.Text(c, o.title).FontSize(15).FontWeight(500)
+			if o.subtitle != "" {
+				ui.Text(c, o.subtitle).FontSize(12.5).TextColor(t.TextMuted)
+			}
+		})
+		if sw := ui.Switch(c, &v).Label(o.title); sw.Changed() && o.onChange != nil {
+			o.onChange(v)
+		}
+	})
+}
+
 // settingsUpdateCard is the update section: check GitHub Releases for a newer
 // version, download its APK and open the system installer.
 func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
@@ -587,7 +926,7 @@ func (a *App) settingsAboutCard(c *ui.Context) {
 			"远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",
 			"手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
 			"会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到设备列表。",
-			"当前版本只做前台状态刷新与系统通知（有会话等待输入时提醒）；App 退到后台后状态不会实时更新。",
+			"系统通知支持任务完成、任务失败、工具授权与等待回答，仅 App 前台运行时提醒；退到后台不刷新状态，回到 App 时补发期间完成的任务。",
 			"连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
 		} {
 			ui.Text(c, "· "+line).FontSize(12).TextColor(t.TextMuted)
@@ -637,11 +976,10 @@ func (a *App) clearAllCredentials() {
 			rt.active = 0
 			rt.waiting = 0
 			rt.etag = ""
-			rt.liveETag = map[string]string{}
-			rt.liveWait = map[string]bool{}
 		}
 	}
 	a.mu.Unlock()
+	a.dropAllNotifyStates()
 	for _, m := range machines {
 		clearWebViewCookie(m.BaseURL)
 	}

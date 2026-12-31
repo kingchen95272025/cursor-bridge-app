@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/camera"
+	"github.com/egoist/mygo/plugins/imagepicker"
 	"github.com/egoist/mygo/ui"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
@@ -47,6 +48,10 @@ type editorInput struct {
 	label       string
 	baseURL     string
 	mode        bridgeclient.AuthMode
+	platform    string
+	logoBytes   []byte
+	logoChanged bool
+	logoCleared bool
 	key         string
 	totp        string
 	allowHTTP   bool
@@ -70,6 +75,17 @@ type editor struct {
 	modeCh string
 	key    string
 	totp   string
+
+	// Device platform (its default logo) and the logo editor state: pending
+	// uploaded PNG bytes + decoded preview, or "use the platform default"
+	// after clearing an existing custom logo.
+	platformCh  string
+	logoBytes   []byte
+	logoSource  ui.ImageSource
+	logoChanged bool
+	logoCleared bool
+	logoBusy    bool
+	logoErr     string
 
 	hasExisting bool
 	existing    profiles.Machine
@@ -97,7 +113,7 @@ func (a *App) openEditor(editID string) {
 	if home == nil || repo == nil {
 		return
 	}
-	e := &editor{app: a, editID: editID, modeCh: authModeLabels[0]}
+	e := &editor{app: a, editID: editID, modeCh: authModeLabels[0], platformCh: platformLabels[0]}
 	// The first device becomes the default automatically.
 	e.setDefault = repo.DefaultID() == ""
 	title := "添加设备"
@@ -112,6 +128,7 @@ func (a *App) openEditor(editID string) {
 		e.label = m.Label
 		e.url = m.BaseURL
 		e.modeCh = labelForMode(m.AuthMode)
+		e.platformCh = labelForPlatform(m.Platform)
 		e.existingKey = repo.Key(editID)
 		e.setDefault = repo.DefaultID() == editID
 		if rec, ok := repo.Cookie(editID); ok {
@@ -179,6 +196,10 @@ func (e *editor) view(c *ui.Context) {
 					formField(c, "名称（可选）", func() ui.Element {
 						return ui.TextInput(c, &e.label).Placeholder("如：书房电脑").Label("名称").Autocorrect(false)
 					})
+					formField(c, "设备平台类型", func() ui.Element {
+						return ui.Select(c, &e.platformCh, platformLabels).Label("设备平台类型")
+					})
+					e.logoField(c)
 					formField(c, "设备地址（HTTPS）", func() ui.Element {
 						return ui.TextInput(c, &e.url).Placeholder("https://cursor.example.com").Label("设备地址").
 							Keyboard(ui.KeyboardURL).Autocorrect(false).Capitalize(ui.CapitalizeNone).ReturnKey(ui.ReturnGo)
@@ -283,6 +304,151 @@ func (e *editor) view(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// logoPreview is the image shown in the editor's 设备图标 tile: the pending
+// upload, else the existing custom logo (unless cleared), else the default
+// badge of the selected platform.
+func (e *editor) logoPreview() ui.ImageSource {
+	if e.logoChanged && e.logoSource != nil {
+		return e.logoSource
+	}
+	if !e.logoCleared && e.hasExisting {
+		if src := e.app.customLogoSource(e.existing.ID); src != nil {
+			return src
+		}
+	}
+	return defaultLogoSVG(platformFromLabel(e.platformCh))
+}
+
+func (e *editor) customLogoActive() bool {
+	if e.logoChanged {
+		return true
+	}
+	if e.logoCleared {
+		return false
+	}
+	return e.hasExisting && e.app.hasCustomLogo(e.existing.ID)
+}
+
+func (e *editor) logoLabel() string {
+	if e.customLogoActive() {
+		return "自定义图标"
+	}
+	return labelForPlatform(platformFromLabel(e.platformCh)) + " 默认图标"
+}
+
+func (e *editor) logoHint() string {
+	if e.customLogoActive() {
+		return "使用你上传的图片，可恢复为平台默认图标"
+	}
+	return "随设备平台自动带出，也可上传图片自定义"
+}
+
+// logoField is the editor row for the device logo: preview tile, state label
+// and the pick / reset buttons. The platform selector above it drives the
+// default badge live.
+func (e *editor) logoField(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Padding(12, 14).Gap(10).Children(func() {
+		ui.Text(c, "设备图标").FontSize(12).FontWeight(600).TextColor(t.TextMuted)
+		ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
+			tile := ui.Box(c).Size(52, 52).Radius(15).Clip()
+			tile.Children(func() {
+				if src := e.logoPreview(); src != nil {
+					ui.Image(c, src).Fill()
+				}
+			})
+			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+				ui.Text(c, e.logoLabel()).FontSize(13.5).FontWeight(500)
+				ui.Text(c, e.logoHint()).FontSize(12).TextColor(t.TextMuted)
+			})
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			label := "选择图片"
+			if e.logoBusy {
+				label = "正在选择…"
+			}
+			if ui.Button(c, label).Label("选择设备图标").Clicked() && !e.logoBusy {
+				e.pickLogo()
+			}
+			if e.customLogoActive() {
+				if ui.Button(c, "恢复默认").Label("恢复默认图标").Clicked() && !e.logoBusy {
+					e.resetLogo()
+				}
+			}
+		})
+		if e.logoErr != "" {
+			ui.Text(c, e.logoErr).FontSize(12).TextColor(t.Danger)
+		}
+		ui.Text(c, "自定义图片会居中裁成方形并缩放保存；未上传时按设备平台显示默认图标。").FontSize(12).TextColor(t.TextMuted)
+	})
+}
+
+// pickLogo opens the system photo picker and turns the chosen image into the
+// logo preview. imagepicker.Pick waits for the picker, so it runs off the
+// main goroutine and reports back through uiUpdate.
+func (e *editor) pickLogo() {
+	if e.logoBusy {
+		return
+	}
+	e.logoBusy = true
+	e.logoErr = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		paths, err := imagepicker.Pick(ctx, imagepicker.Options{Kind: imagepicker.Images, Limit: 1})
+		if err != nil {
+			e.uiUpdate(func() {
+				e.logoBusy = false
+				e.logoErr = "选择图片失败：" + err.Error()
+			})
+			return
+		}
+		if len(paths) == 0 {
+			e.uiUpdate(func() { e.logoBusy = false })
+			return
+		}
+		raw, rerr := readLogoFile(paths[0])
+		if rerr != nil {
+			e.uiUpdate(func() {
+				e.logoBusy = false
+				e.logoErr = rerr.Error()
+			})
+			return
+		}
+		pngBytes, perr := processLogoImage(raw)
+		if perr != nil {
+			e.uiUpdate(func() {
+				e.logoBusy = false
+				e.logoErr = perr.Error()
+			})
+			return
+		}
+		src, derr := ui.DecodeImage(pngBytes)
+		e.uiUpdate(func() {
+			e.logoBusy = false
+			if derr != nil {
+				e.logoErr = "图片解码失败，请选择其他图片"
+				return
+			}
+			e.logoBytes = pngBytes
+			e.logoSource = src
+			e.logoChanged = true
+			e.logoCleared = false
+			e.logoErr = ""
+		})
+	}()
+}
+
+// resetLogo drops the pending upload / existing custom logo so the device
+// shows the platform default badge again (applied on save).
+func (e *editor) resetLogo() {
+	e.logoBytes = nil
+	e.logoSource = nil
+	e.logoChanged = false
+	e.logoCleared = true
+	e.logoErr = ""
 }
 
 // ParsePairingText extracts a machine address (and an optional legacy #k= key)
@@ -415,6 +581,10 @@ func (e *editor) submit() {
 		label:       e.label,
 		baseURL:     e.url,
 		mode:        mode,
+		platform:    platformFromLabel(e.platformCh),
+		logoBytes:   e.logoBytes,
+		logoChanged: e.logoChanged,
+		logoCleared: e.logoCleared,
 		key:         effKey,
 		totp:        totp,
 		allowHTTP:   allowHTTP(),
@@ -600,11 +770,24 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 		if hasCookie && rec.Value != "" {
 			rec.Origin = origin
 		}
+		// The logo file lives beside the machine list, so it is written only
+		// after the machine itself saved (and its id exists for a new one).
+		saveLogo := func(machineID string) {
+			switch {
+			case in.logoChanged && len(in.logoBytes) > 0:
+				if err := a.setMachineLogo(machineID, in.logoBytes); err != nil {
+					a.flash("保存设备图标失败：" + err.Error())
+				}
+			case in.logoCleared:
+				a.removeMachineLogo(machineID)
+			}
+		}
 		if in.editID == "" {
 			m, err := repo.Add(profiles.Machine{
 				Label:      strings.TrimSpace(in.label),
 				BaseURL:    norm,
 				AuthMode:   mode,
+				Platform:   in.platform,
 				HostName:   host.Name,
 				HostSystem: host.System,
 				HostCustom: host.Custom,
@@ -629,6 +812,7 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 				_ = repo.SetDefaultID(m.ID)
 			}
 			a.replaceRuntime(m)
+			saveLogo(m.ID)
 			a.flash("已添加「" + m.DisplayName() + "」")
 		} else {
 			m, ok := repo.Get(in.editID)
@@ -642,6 +826,7 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 			m.Label = strings.TrimSpace(in.label)
 			m.BaseURL = norm
 			m.AuthMode = mode
+			m.Platform = in.platform
 			m.HostName = host.Name
 			m.HostSystem = host.System
 			m.HostCustom = host.Custom
@@ -672,6 +857,7 @@ func (e *editor) apply(in editorInput, norm string, mode bridgeclient.AuthMode, 
 				_ = repo.SetDefaultID("")
 			}
 			a.replaceRuntime(m)
+			saveLogo(m.ID)
 			a.flash("已保存「" + m.DisplayName() + "」")
 		}
 		e.busy = false

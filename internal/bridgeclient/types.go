@@ -87,6 +87,55 @@ type Live struct {
 	Queue           json.RawMessage `json:"queue,omitempty"`
 }
 
+// NotifyPending is one pending AskQuestion / approval interaction reported by
+// the notification feed. Exec approvals carry operation/path/command/tool
+// fields; questions carry title/question/questionCount.
+type NotifyPending struct {
+	InteractionID     string `json:"interactionId"`
+	Kind              string `json:"kind"` // exec_approval | ask_question
+	ConversationID    string `json:"conversationId"`
+	ConversationTitle string `json:"conversationTitle,omitempty"`
+	ProjectName       string `json:"projectName,omitempty"`
+	Subagent          bool   `json:"subagent,omitempty"`
+
+	// exec_approval
+	Operation string `json:"operation,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Command   string `json:"command,omitempty"`
+	ToolName  string `json:"toolName,omitempty"`
+	ToolTitle string `json:"toolTitle,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+
+	// ask_question
+	Title         string `json:"title,omitempty"`
+	Question      string `json:"question,omitempty"`
+	QuestionCount int    `json:"questionCount,omitempty"`
+}
+
+// NotifyEvent is one finished-run event of the notification feed (done or
+// failed; cancelled runs are not announced).
+type NotifyEvent struct {
+	ID             string `json:"id"`
+	Type           string `json:"type"` // done | failed
+	RunID          string `json:"runId"`
+	ConversationID string `json:"conversationId"`
+	Title          string `json:"title,omitempty"`
+	ProjectName    string `json:"projectName,omitempty"`
+	At             int64  `json:"at"`
+	Failure        string `json:"failure,omitempty"`
+}
+
+// NotifyFeed is the response of GET /api/execution/notifications.
+type NotifyFeed struct {
+	OK              bool            `json:"ok"`
+	Now             int64           `json:"now"`
+	Cursor          string          `json:"cursor"`
+	Host            Host            `json:"host"`
+	SettingsVersion int64           `json:"settingsVersion"`
+	Pending         []NotifyPending `json:"pending"`
+	Events          []NotifyEvent   `json:"events"`
+}
+
 // Waiting reports whether the conversation is waiting for the user: pending
 // interactions (AskQuestion / approval) or live.state == "waiting".
 func (l Live) Waiting() bool {

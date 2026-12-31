@@ -52,6 +52,15 @@ func TestNormalizeBaseURL(t *testing.T) {
 	if got := PageURL("https://example.com/"); got != "https://example.com/?shell=1" {
 		t.Errorf("PageURL = %q", got)
 	}
+	if got := PageURLWithConversation("https://example.com/", "conv-1:abc"); got != "https://example.com/?shell=1&conversation=conv-1%3Aabc" {
+		t.Errorf("PageURLWithConversation = %q", got)
+	}
+	if got := PageURLWithConversation("https://example.com", "bad id"); got != "https://example.com/?shell=1" {
+		t.Errorf("invalid conversation should fall back: %q", got)
+	}
+	if !ValidConversationID("conv_1.2:3-4") || ValidConversationID("") || ValidConversationID("a|b") || ValidConversationID(strings.Repeat("a", 161)) {
+		t.Error("ValidConversationID rule mismatch")
+	}
 	if got := OriginOf("https://example.com:8443/"); got != "https://example.com:8443" {
 		t.Errorf("OriginOf = %q", got)
 	}
@@ -60,16 +69,17 @@ func TestNormalizeBaseURL(t *testing.T) {
 // fakeExec is a small stand-in for control/execution-server.js with the same
 // auth contract (key / totp / key+totp, per-process token, cookie, 421/429).
 type fakeExec struct {
-	mu       sync.Mutex
-	required bool
-	mode     string
-	key      string
-	token    string
-	cookie   string
-	code     string
-	srv      *httptest.Server
-	authN    int
-	seq      int
+	mu          sync.Mutex
+	required    bool
+	mode        string
+	key         string
+	token       string
+	cookie      string
+	code        string
+	srv         *httptest.Server
+	authN       int
+	seq         int
+	notifySince string
 }
 
 func newFakeExec(t *testing.T, mode string, required bool) *fakeExec {
@@ -190,6 +200,21 @@ func (f *fakeExec) handle(w http.ResponseWriter, r *http.Request) {
 			"live":         map[string]any{"state": "waiting", "label": "等待客户端响应"},
 			"interactions": []map[string]any{{"interactionId": "i1", "kind": "ask_question"}},
 		})
+	case "/api/execution/notifications":
+		f.notifySince = r.URL.Query().Get("since")
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "now": 1790000000000, "cursor": "1789999998500",
+			"host": map[string]any{"name": "书房电脑", "system": "desk", "custom": true},
+			"pending": []map[string]any{{
+				"interactionId": "turn-1:q-1", "kind": "exec_approval", "conversationId": "c1",
+				"conversationTitle": "修复登录", "projectName": "demo/proj", "subagent": true,
+				"operation": "shell", "command": "npm run build",
+			}},
+			"events": []map[string]any{{
+				"id": "run-1:completed", "type": "done", "runId": "run-1", "conversationId": "c1",
+				"title": "修复登录", "projectName": "demo/proj", "at": 1789999990000,
+			}},
+		})
 	default:
 		http.NotFound(w, r)
 	}
@@ -239,6 +264,50 @@ func TestKeyModeAuthAndRequests(t *testing.T) {
 	rec, ok := c.Cookie()
 	if !ok || rec.Value != f.cookie || rec.Origin != OriginOf(f.url()) || rec.ExpiresAt == 0 {
 		t.Fatalf("Cookie = %+v ok=%v", rec, ok)
+	}
+}
+
+func TestNotificationsFeed(t *testing.T) {
+	f := newFakeExec(t, "key", true)
+	c, err := New(Config{BaseURL: f.url(), AuthMode: AuthKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := c.Auth(ctx, f.key, ""); err != nil {
+		t.Fatalf("Auth: %v", err)
+	}
+	feed, err := c.Notifications(ctx, "")
+	if err != nil {
+		t.Fatalf("Notifications: %v", err)
+	}
+	if feed.Cursor != "1789999998500" || feed.Host.Name != "书房电脑" {
+		t.Fatalf("feed = %+v", feed)
+	}
+	if len(feed.Pending) != 1 {
+		t.Fatalf("pending = %+v", feed.Pending)
+	}
+	p := feed.Pending[0]
+	if p.Kind != "exec_approval" || p.ConversationID != "c1" || p.ConversationTitle != "修复登录" || p.ProjectName != "demo/proj" || !p.Subagent || p.Operation != "shell" || p.Command != "npm run build" {
+		t.Fatalf("pending item = %+v", p)
+	}
+	if len(feed.Events) != 1 || feed.Events[0].ID != "run-1:completed" || feed.Events[0].Type != "done" || feed.Events[0].RunID != "run-1" || feed.Events[0].At != 1789999990000 {
+		t.Fatalf("events = %+v", feed.Events)
+	}
+	f.mu.Lock()
+	baselineSince := f.notifySince
+	f.mu.Unlock()
+	if baselineSince != "" {
+		t.Fatalf("baseline since = %q, want empty", baselineSince)
+	}
+	if _, err := c.Notifications(ctx, feed.Cursor); err != nil {
+		t.Fatalf("Notifications with cursor: %v", err)
+	}
+	f.mu.Lock()
+	since := f.notifySince
+	f.mu.Unlock()
+	if since != "1789999998500" {
+		t.Fatalf("since = %q", since)
 	}
 }
 
