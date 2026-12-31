@@ -7,6 +7,6 @@
   "android": {
     "minSdk": 26,
     "abis": ["arm64"],
-    "permissions": ["RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "CAMERA", "POST_NOTIFICATIONS"]
+    "permissions": ["RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "CAMERA", "POST_NOTIFICATIONS", "REQUEST_INSTALL_PACKAGES"]
   }
 }

@@ -586,7 +586,33 @@ object HostImpl : HostCalls {
     override fun openURL(c: OpenURLCall): OpenURLReply {
         val r = OpenURLReply()
         try {
-            val i = Intent(Intent.ACTION_VIEW, Uri.parse(c.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val uri = Uri.parse(c.url)
+            // Local patch (cursor-bridge-app): a file:// .apk opens the system
+            // installer through the app's FileProvider (targetSdk 30+ forbids
+            // file:// URIs in intents). Without the "install unknown apps"
+            // grant the system settings page for this app opens instead, and
+            // the call reports failure so the app asks the user to allow it
+            // and try again. See docs/design.md §19.
+            if (uri.scheme == "file" && (uri.path ?: "").lowercase().endsWith(".apk")) {
+                val path = uri.path
+                if (path != null && File(path).isFile) {
+                    if (!app.packageManager.canRequestPackageInstalls()) {
+                        val setting = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.packageName))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        (activity ?: app).startActivity(setting)
+                        r.ok = false
+                        return r
+                    }
+                    val apk = FileProvider.getUriForFile(app, app.packageName + ".mygo.files", File(path))
+                    val install = Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(apk, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    (activity ?: app).startActivity(install)
+                    r.ok = true
+                    return r
+                }
+            }
+            val i = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             (activity ?: app).startActivity(i)
             r.ok = true
         } catch (e: Exception) {

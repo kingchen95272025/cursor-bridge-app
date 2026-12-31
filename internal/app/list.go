@@ -324,51 +324,249 @@ func (a *App) removeMachine(id string) {
 	}
 }
 
+// settingsView is the settings tab: an app hero card, then grouped cards
+// for devices, notifications, updates and about.
 func (a *App) settingsView(c *ui.Context) {
+	up := a.snapshotUpdate()
 	t := c.Theme()
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).Padding(8, 0, 24, 0).Gap(16).Children(func() {
-			mobile.Section(c, "设备", func() {
-				if mobile.ListRow(c.Key("refresh"), mobile.RowOptions{
-					Title:    "刷新全部状态",
-					Subtitle: "检查每台设备是否在线，并显示运行中 / 等待输入数量",
-				}).Clicked() {
-					a.startRefresh(true)
-					a.flash("正在刷新设备状态…")
-				}
-				if mobile.ListRow(c.Key("clear"), mobile.RowOptions{
-					Title:    "清除全部已保存凭据",
-					Subtitle: "删除所有设备的连接密钥与 Cookie，保留设备列表",
-				}).Clicked() {
-					a.confirmClear = true
-				}
-			})
-			mobile.Section(c, "通知", func() {
-				if mobile.ListRow(c.Key("testNotify"), mobile.RowOptions{
-					Title:    "发送测试通知",
-					Subtitle: "有会话等待你回答时发送系统通知，点击通知进入对应设备",
-				}).Clicked() {
-					go a.sendTestNotification()
-				}
-			})
-			mobile.Section(c, "关于", func() {
-				mobile.ListRow(c.Key("about"), mobile.RowOptions{
-					Title:    "Cursor Bridge",
-					Subtitle: "版本 " + mygo.App.Version() + " · 远程控制 Android 客户端",
+		ui.Column(c).Padding(12, 16, 28, 16).Gap(14).Children(func() {
+			a.settingsHero(c)
+
+			settingsGroup(c, "设备", func() {
+				a.settingsRow(c, settingsRowOptions{
+					key:      "refresh",
+					icon:     iconRefresh,
+					tint:     t.Accent,
+					title:    "刷新全部状态",
+					subtitle: "检查每台设备是否在线，并显示运行中 / 等待输入数量",
+					onClick: func() {
+						a.startRefresh(true)
+						a.flash("正在刷新设备状态…")
+					},
+				})
+				settingsDivider(c)
+				a.settingsRow(c, settingsRowOptions{
+					key:      "clear",
+					icon:     iconTrash,
+					tint:     t.Danger,
+					danger:   true,
+					title:    "清除全部已保存凭据",
+					subtitle: "删除所有设备的连接密钥与 Cookie，保留设备列表",
+					onClick:  func() { a.confirmClear = true },
 				})
 			})
-			ui.Column(c).PaddingX(16).Gap(6).Children(func() {
-				for _, line := range []string{
-					"· 远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",
-					"· 手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
-					"· 会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到设备列表。",
-					"· 当前版本只做前台状态刷新与系统通知（有会话等待输入时提醒）；App 退到后台后状态不会实时更新。",
-					"· 连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
-				} {
-					ui.Text(c, line).FontSize(12).TextColor(t.TextMuted)
-				}
+
+			settingsGroup(c, "通知", func() {
+				a.settingsRow(c, settingsRowOptions{
+					key:      "testNotify",
+					icon:     iconBell,
+					tint:     t.Accent,
+					title:    "发送测试通知",
+					subtitle: "有会话等待你回答时发送系统通知，点击通知进入对应设备",
+					onClick:  func() { go a.sendTestNotification() },
+				})
+			})
+
+			settingsGroup(c, "更新", func() {
+				a.settingsUpdateCard(c, up)
+			})
+
+			settingsGroup(c, "关于", func() {
+				settingsAboutCard(c)
 			})
 		})
+	})
+}
+
+// settingsHero is the app identity card at the top of the settings page:
+// icon, name, version pill and a one-line description.
+func (a *App) settingsHero(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Padding(16, 16).Radius(18).Background(t.Surface).Border(1, t.Border).
+		AlignItems(ui.Center).Gap(14).Children(func() {
+		badge := ui.Box(c).Size(52, 52).Radius(14).Background(ui.RGB(0, 0, 0)).Clip()
+		badge.Children(func() {
+			if src := appIconSource(); src != nil {
+				ui.Image(c, src).Fill()
+			} else {
+				ui.Text(c, "CB").FontSize(20).FontWeight(700).TextColor(ui.RGB(255, 255, 255))
+			}
+		})
+		ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "Cursor Bridge").FontSize(18).FontWeight(600)
+				ui.Row(c).Padding(2, 7).Radius(999).Background(t.Accent.Alpha(0.12)).Children(func() {
+					ui.Textf(c, "v%s", mygo.App.Version()).FontSize(11).FontWeight(600).TextColor(t.Accent)
+				})
+			})
+			ui.Text(c, "多机远程控制客户端").FontSize(12.5).TextColor(t.TextMuted)
+		})
+	})
+}
+
+// settingsGroup is a rounded card with a small section title above it.
+func settingsGroup(c *ui.Context, title string, body func()) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(t.TextMuted).PaddingX(4)
+		ui.Column(c).FillWidth().Background(t.Surface).Radius(16).Border(1, t.Border).Clip().Children(body)
+	})
+}
+
+// settingsDivider is the hairline between rows of a settings card.
+func settingsDivider(c *ui.Context) {
+	ui.Row(c).FillWidth().PaddingX(14).Children(func() {
+		ui.Box(c).FillWidth().Height(0.5).Background(c.Theme().Border)
+	})
+}
+
+type settingsRowOptions struct {
+	key      string
+	icon     *ui.SVG
+	tint     ui.Color
+	danger   bool
+	title    string
+	subtitle string
+	trailing func()
+	onClick  func()
+}
+
+// settingsRow is one tappable row inside a settings card: a tinted icon
+// badge, the title and subtitle, an optional trailing element (a pill) and
+// a chevron. It ripples like the Material list rows of the device list.
+func (a *App) settingsRow(c *ui.Context, o settingsRowOptions) {
+	t := c.Theme()
+	label := o.title
+	if o.subtitle != "" {
+		label += ", " + o.subtitle
+	}
+	ctx := c
+	if o.key != "" {
+		ctx = c.Key(o.key)
+	}
+	row := ui.Row(ctx).FillWidth().Padding(12, 14).AlignItems(ui.Center).Gap(12).
+		Role(ui.RoleButton).Label(label)
+	row.Children(func() {
+		if o.icon != nil {
+			ui.Box(c).Size(34, 34).Radius(10).Background(o.tint.Alpha(0.12)).
+				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Icon(c, o.icon).FontSize(18).TextColor(o.tint)
+			})
+		}
+		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+			title := ui.Text(c, o.title).FontSize(15).FontWeight(500)
+			if o.danger {
+				title.TextColor(t.Danger)
+			}
+			if o.subtitle != "" {
+				ui.Text(c, o.subtitle).FontSize(12.5).TextColor(t.TextMuted)
+			}
+		})
+		if o.trailing != nil {
+			o.trailing()
+		}
+		ui.Text(c, "›").FontSize(20).TextColor(t.TextMuted)
+	})
+	mobile.Ink(row)
+	if row.Clicked() && o.onClick != nil {
+		o.onClick()
+	}
+}
+
+// settingsPill builds a trailing status pill for a settings row.
+func settingsPill(c *ui.Context, label string, color ui.Color) func() {
+	return func() {
+		ui.Row(c).Padding(3, 9).Radius(999).Background(color.Alpha(0.12)).Children(func() {
+			ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(color)
+		})
+	}
+}
+
+// settingsUpdateCard is the update section: check GitHub Releases for a newer
+// version, download its APK and open the system installer.
+func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
+	t := c.Theme()
+	subtitle := fmt.Sprintf("当前版本 v%s · 数据源 GitHub Releases", mygo.App.Version())
+	var trailing func()
+	switch {
+	case st.checking:
+		trailing = settingsPill(c, "检查中…", t.TextMuted)
+	case st.checked && st.haveNew:
+		trailing = settingsPill(c, "有新版本", t.Accent)
+	case st.checked && st.err == "":
+		trailing = settingsPill(c, "已是最新", t.Success)
+	}
+	a.settingsRow(c, settingsRowOptions{
+		key:      "checkUpdate",
+		icon:     iconDownload,
+		tint:     t.Accent,
+		title:    "检查更新",
+		subtitle: subtitle,
+		trailing: trailing,
+		onClick: func() {
+			if !st.checking {
+				// Off the render callback: checkUpdate repaints the window,
+				// and repainting from inside a frame is not a thing to do.
+				go a.checkUpdate()
+			}
+		},
+	})
+	if st.err != "" {
+		settingsDivider(c)
+		ui.Column(c).Padding(12, 14).Children(func() {
+			ui.Text(c, st.err).FontSize(12.5).TextColor(t.Danger)
+		})
+	}
+	if st.checked && st.haveNew && st.latest != nil {
+		settingsDivider(c)
+		ui.Column(c).Padding(12, 14).Gap(8).Children(func() {
+			ui.Textf(c, "发现新版本 %s", st.latest.TagName).FontSize(15).FontWeight(600)
+			if notes := releaseNotes(st.latest.Body); notes != "" {
+				ui.Text(c, notes).FontSize(12.5).TextColor(t.TextMuted)
+			}
+			label := "下载并安装 " + st.latest.TagName
+			disabled := false
+			switch {
+			case st.downloading:
+				disabled = true
+				if st.progress >= 0 {
+					label = fmt.Sprintf("正在下载… %d%%", st.progress)
+				} else {
+					label = "正在下载…"
+				}
+			case st.downloaded != "" && st.installed:
+				label = "再次安装"
+			case st.downloaded != "":
+				label = "安装已下载的安装包"
+			}
+			if ui.PrimaryButton(c, label).Disabled(disabled).FillWidth().Height(44).Clicked() {
+				if st.downloaded != "" {
+					go a.installDownloaded()
+				} else {
+					go a.startUpdateDownload()
+				}
+			}
+			if st.downloaded != "" {
+				ui.Text(c, "下载完成。若系统提示需要授权，请允许本应用「安装未知应用」后再点一次安装。").FontSize(12).TextColor(t.TextMuted)
+			}
+		})
+	}
+}
+
+// settingsAboutCard holds the app's usage notes at the bottom of the page.
+func settingsAboutCard(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Padding(12, 14).Gap(8).Children(func() {
+		for _, line := range []string{
+			"远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",
+			"手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
+			"会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到设备列表。",
+			"当前版本只做前台状态刷新与系统通知（有会话等待输入时提醒）；App 退到后台后状态不会实时更新。",
+			"连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
+		} {
+			ui.Text(c, "· "+line).FontSize(12).TextColor(t.TextMuted)
+		}
 	})
 }
 

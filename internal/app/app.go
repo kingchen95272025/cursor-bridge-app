@@ -46,6 +46,9 @@ type App struct {
 
 	refresh ui.RefreshState
 
+	// Settings page update check / download state (see update.go).
+	update updateState
+
 	bgColor string // last window background color set (status/navigation bars follow it)
 
 	suspended atomic.Bool
