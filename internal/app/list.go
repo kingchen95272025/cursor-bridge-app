@@ -343,6 +343,14 @@ func (a *App) settingsView(c *ui.Context) {
 					a.confirmClear = true
 				}
 			})
+			mobile.Section(c, "通知", func() {
+				if mobile.ListRow(c.Key("testNotify"), mobile.RowOptions{
+					Title:    "发送测试通知",
+					Subtitle: "有会话等待你回答时发送系统通知，点击通知进入对应设备",
+				}).Clicked() {
+					go a.sendTestNotification()
+				}
+			})
 			mobile.Section(c, "关于", func() {
 				mobile.ListRow(c.Key("about"), mobile.RowOptions{
 					Title:    "Cursor Bridge",
@@ -354,7 +362,7 @@ func (a *App) settingsView(c *ui.Context) {
 					"· 远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",
 					"· 手机端仅支持 HTTPS 地址（固定域名 / 快速隧道）；局域网 http 地址不作为手机 Release 构建的支持范围。",
 					"· 会话页以 ?shell=1 加载：页内返回先关弹窗，首页返回回到设备列表。",
-					"· 当前版本只做前台状态刷新与提醒；App 退到后台后状态不会实时更新。",
+					"· 当前版本只做前台状态刷新与系统通知（有会话等待输入时提醒）；App 退到后台后状态不会实时更新。",
 					"· 连接密钥与 Cookie 保存在系统安全存储（Android Keystore）中，不会写入日志。",
 				} {
 					ui.Text(c, line).FontSize(12).TextColor(t.TextMuted)
