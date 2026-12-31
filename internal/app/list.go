@@ -373,7 +373,7 @@ func (a *App) settingsView(c *ui.Context) {
 			})
 
 			settingsGroup(c, "关于", func() {
-				settingsAboutCard(c)
+				a.settingsAboutCard(c)
 			})
 		})
 	})
@@ -419,6 +419,12 @@ func settingsDivider(c *ui.Context) {
 	ui.Row(c).FillWidth().PaddingX(14).Children(func() {
 		ui.Box(c).FillWidth().Height(0.5).Background(c.Theme().Border)
 	})
+}
+
+// openExternal opens a web page with the system browser, off the render
+// callback (mygo.Shell.OpenExternal blocks until the system takes the URL).
+func openExternal(url string) {
+	go func() { _ = mygo.Shell.OpenExternal(url) }()
 }
 
 type settingsRowOptions struct {
@@ -554,9 +560,28 @@ func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 	}
 }
 
-// settingsAboutCard holds the app's usage notes at the bottom of the page.
-func settingsAboutCard(c *ui.Context) {
+// settingsAboutCard holds the project links (GitHub repository and releases)
+// and the app's usage notes at the bottom of the page.
+func (a *App) settingsAboutCard(c *ui.Context) {
 	t := c.Theme()
+	a.settingsRow(c, settingsRowOptions{
+		key:      "githubRepo",
+		icon:     iconLink,
+		tint:     t.Accent,
+		title:    "GitHub 项目",
+		subtitle: "项目介绍与源码：" + strings.TrimPrefix(updateRepoURL, "https://"),
+		onClick:  func() { openExternal(updateRepoURL) },
+	})
+	settingsDivider(c)
+	a.settingsRow(c, settingsRowOptions{
+		key:      "githubReleases",
+		icon:     iconDownload,
+		tint:     t.Accent,
+		title:    "下载安装包",
+		subtitle: "在浏览器打开 Releases 页面，自行下载 APK",
+		onClick:  func() { openExternal(updateReleasesURL) },
+	})
+	settingsDivider(c)
 	ui.Column(c).Padding(12, 14).Gap(8).Children(func() {
 		for _, line := range []string{
 			"远程控制网页端保持原样，由电脑上的桥接执行服务（默认端口 3590）提供；本 App 只负责多机管理与登录。",

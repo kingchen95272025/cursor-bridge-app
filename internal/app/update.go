@@ -21,6 +21,14 @@ import (
 // source: the Android APK is published as a release asset.
 const updateRepo = "kingchen95272025/cursor-bridge-app"
 
+// Project pages on GitHub: the repository (project introduction and notes)
+// and its releases (manual APK downloads). The settings page opens them with
+// the system browser (mygo.Shell.OpenExternal).
+const (
+	updateRepoURL     = "https://github.com/" + updateRepo
+	updateReleasesURL = updateRepoURL + "/releases"
+)
+
 // defaultUpdateAPI is the GitHub API root. CURSOR_BRIDGE_UPDATE_API overrides
 // it (tests point the app at a mock server; on Android pass it via mygo.env).
 const defaultUpdateAPI = "https://api.github.com"

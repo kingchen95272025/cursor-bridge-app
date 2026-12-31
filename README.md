@@ -9,6 +9,7 @@ Cursor Bridge 远程控制的 Android 客户端（Mygo 实现），一个 App �
 - **完成情况**：设计文档 §16 逐项标注 Phase 0/1/2/3 的完成状态与缺口。
 - **方案文档**：[docs/design.md](docs/design.md)（实施记录见 §15，完成情况见 §16）
 - **测试指南**：[docs/testing.md](docs/testing.md)
+- **版本与发版**：[docs/release.md](docs/release.md)（版本号规则、`scripts/bump-version.sh` 自动递增、发版步骤）
 
 ## 关联仓库
 
