@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -181,17 +183,70 @@ func TestCookieSeedScript(t *testing.T) {
 
 func TestSettingsNotifyTypeSwitchesAndHints(t *testing.T) {
 	a, _ := testAppWithRepo(t)
+	dir := t.TempDir()
 	a.notifyCapable = true
-	a.notifyPrefs = newNotifyPrefsStore(t.TempDir())
+	a.notifyPrefs = newNotifyPrefsStore(dir)
 	a.tab = 1
 	tt := ui.NewTester(a.view, 390, 800)
-	for _, want := range []string{"任务完成", "会话回复完成时提醒", "任务失败", "工具授权（审批）", "等待回答（问答）", "发送测试通知"} {
+	for _, want := range []string{
+		"任务完成", "会话回复完成时提醒",
+		"任务失败", "工具授权（审批）", "等待回答（问答）",
+		"Bot 自动任务完成", "仅 Bot 模式开启时会出现",
+		"Bot 自动任务失败", "Bot 自动唤醒运行失败或超时时提醒",
+		"Bot 等待你的回答", "Bot 会话向你提问时提醒",
+		"Bot 等待工具授权", "Bot 会话等待你批准操作时提醒",
+		"发送测试通知",
+	} {
 		if !tt.HasText(want) {
 			t.Errorf("notify switch row missing %q in %v", want, tt.Texts())
 		}
 	}
+	// The four Bot switches sit after the ordinary notification switches and
+	// before the live / keep-alive rows and the test notification button.
+	texts := tt.Texts()
+	indexOf := func(s string) int {
+		for i, text := range texts {
+			if text == s {
+				return i
+			}
+		}
+		return -1
+	}
+	order := []string{"等待回答（问答）", "Bot 自动任务完成", "Bot 自动任务失败", "Bot 等待你的回答", "Bot 等待工具授权", "发送测试通知"}
+	last := -1
+	for _, title := range order {
+		idx := indexOf(title)
+		if idx < 0 {
+			t.Fatalf("missing %q in %v", title, texts)
+		}
+		if idx <= last {
+			t.Fatalf("%q out of order in %v", title, texts)
+		}
+		last = idx
+	}
 	if tt.HasText("当前环境不支持系统通知") {
 		t.Error("capable runtime should not show the unsupported hint")
+	}
+	// Flipping a Bot switch persists all eight kind keys to notifications.json.
+	a.setNotifyPref(NotifyBotAsk, false)
+	if p := a.notifyPrefsSnapshot(); p.BotAsk || !p.BotDone || !p.BotFailed || !p.BotApproval {
+		t.Fatalf("prefs after toggling bot ask = %+v", p)
+	}
+	tt.Frame()
+	if !tt.HasText("Bot 等待你的回答") {
+		t.Errorf("bot switch row missing after toggle: %v", tt.Texts())
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "notifications.json"))
+	if err != nil {
+		t.Fatalf("read prefs file: %v", err)
+	}
+	for _, key := range []string{`"bot_done": true`, `"bot_failed": true`, `"bot_ask": false`, `"bot_approval": true`} {
+		if !strings.Contains(string(raw), key) {
+			t.Errorf("prefs file missing %s: %s", key, raw)
+		}
+	}
+	if reloaded := newNotifyPrefsStore(dir).snapshot(); reloaded.BotAsk || !reloaded.BotApproval || !reloaded.Done {
+		t.Fatalf("reloaded prefs = %+v", reloaded)
 	}
 	// A failed delivery shows the permission hint in the group.
 	a.setNotifyIssue("通知发送失败：mygo: notifications are not allowed")
@@ -210,6 +265,9 @@ func TestSettingsNotifyTypeSwitchesAndHints(t *testing.T) {
 		if !tt2.HasText(want) {
 			t.Errorf("unsupported hint missing %q in %v", want, tt2.Texts())
 		}
+	}
+	if tt2.HasText("Bot 自动任务完成") {
+		t.Error("unsupported runtime should not render the Bot switches")
 	}
 }
 

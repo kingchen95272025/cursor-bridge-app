@@ -1,8 +1,9 @@
 # Bot 模式 · App 端设计方案（Bot 通知类型、偏好开关与文案）
 
-> 状态：**设计方案（2027-01-01，修订：通知文案、落盘要点与 bridge 关联规则对齐）**，尚未实施。分支 `feat/bot-mode`。
+> 状态：**已实施（2027-01-02，基于 2027-01-01 修订方案）**。分支 `feat/bot-mode`。
 > 配套：桥接层仓库 `magpie-agent-cursor-bridge-enhanced` 的 `docs/bot-mode-e2e-design.md`（端到端详细设计，§5.11 Bot 系统消息通知 / §5.9 / §8.3）与 `docs/bot-layer-frontend-integration-design.md`。
 > 关联文档：[design.md](design.md)（App 总体设计）· [testing.md](testing.md)
+> 实施备注（2027-01-02）：`notifyEventContent` 对全部事件 kind 统一按 `ev.BotName` 拼接 `botName · ev.Title` 会话标签（手动 Bot 会话的 `done/failed` 也带 Bot 名前缀，对应 e2e §5.11）；`bot_done` 在 `ev.AutomationName` 非空时于「已完成」后附 `（自动化名）`（`“issue 值班 · Home Chat”已完成（Issue 巡检）`），`bot_failed` 只附失败原因；`notifications.json` 的 `types` 键为 kind 值（`bot_done / bot_failed / bot_ask / bot_approval`）。
 
 ## 1. 结论与范围
 

@@ -621,6 +621,46 @@ func (a *App) settingsView(c *ui.Context) {
 					value:    prefs.Question,
 					onChange: func(on bool) { a.setNotifyPref(NotifyQuestion, on) },
 				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotDone",
+					icon:     iconDone,
+					tint:     t.Success,
+					title:    "Bot 自动任务完成",
+					subtitle: "仅 Bot 模式开启时会出现",
+					value:    prefs.BotDone,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotDone, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotFailed",
+					icon:     iconAlert,
+					tint:     t.Danger,
+					title:    "Bot 自动任务失败",
+					subtitle: "Bot 自动唤醒运行失败或超时时提醒",
+					value:    prefs.BotFailed,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotFailed, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotAsk",
+					icon:     iconQuestion,
+					tint:     t.Accent,
+					title:    "Bot 等待你的回答",
+					subtitle: "Bot 会话向你提问时提醒",
+					value:    prefs.BotAsk,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotAsk, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotApproval",
+					icon:     iconShield,
+					tint:     t.Warning,
+					title:    "Bot 等待工具授权",
+					subtitle: "Bot 会话等待你批准操作时提醒",
+					value:    prefs.BotApproval,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotApproval, on) },
+				})
 				if a.liveNotifySupported() {
 					settingsDivider(c)
 					liveSub := "任务运行中在通知栏/锁屏实时显示进度；部分 Android 16 / ColorOS 16 机型可显示状态栏胶囊"

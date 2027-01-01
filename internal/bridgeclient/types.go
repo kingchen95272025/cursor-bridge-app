@@ -89,7 +89,9 @@ type Live struct {
 
 // NotifyPending is one pending AskQuestion / approval interaction reported by
 // the notification feed. Exec approvals carry operation/path/command/tool
-// fields; questions carry title/question/questionCount.
+// fields; questions carry title/question/questionCount. Interactions of a Bot
+// conversation also carry the Bot's id and name (Bot mode; older bridges omit
+// both).
 type NotifyPending struct {
 	InteractionID     string `json:"interactionId"`
 	Kind              string `json:"kind"` // exec_approval | ask_question
@@ -97,6 +99,8 @@ type NotifyPending struct {
 	ConversationTitle string `json:"conversationTitle,omitempty"`
 	ProjectName       string `json:"projectName,omitempty"`
 	Subagent          bool   `json:"subagent,omitempty"`
+	BotID             string `json:"botId,omitempty"`
+	BotName           string `json:"botName,omitempty"`
 
 	// exec_approval
 	Operation string `json:"operation,omitempty"`
@@ -112,17 +116,23 @@ type NotifyPending struct {
 	QuestionCount int    `json:"questionCount,omitempty"`
 }
 
-// NotifyEvent is one finished-run event of the notification feed (done or
-// failed; cancelled runs are not announced).
+// NotifyEvent is one finished-run event of the notification feed. Type is
+// done | failed for ordinary (and manual Bot conversation) runs; bot_done |
+// bot_failed for a Bot automation run (whose id may be synthesized from the
+// run log as botrun:<runId>). Bot events carry the Bot's id / name and, for
+// automation runs, the automation name (older bridges omit all three).
 type NotifyEvent struct {
 	ID             string `json:"id"`
-	Type           string `json:"type"` // done | failed
+	Type           string `json:"type"` // done | failed | bot_done | bot_failed
 	RunID          string `json:"runId"`
 	ConversationID string `json:"conversationId"`
 	Title          string `json:"title,omitempty"`
 	ProjectName    string `json:"projectName,omitempty"`
 	At             int64  `json:"at"`
 	Failure        string `json:"failure,omitempty"`
+	BotID          string `json:"botId,omitempty"`
+	BotName        string `json:"botName,omitempty"`
+	AutomationName string `json:"automationName,omitempty"`
 }
 
 // NotifyActive is one running main conversation in the notification feed:
