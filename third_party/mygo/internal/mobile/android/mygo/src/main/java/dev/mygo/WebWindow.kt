@@ -4,17 +4,23 @@ package dev.mygo
 
 import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -26,6 +32,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import org.json.JSONObject
+import org.json.JSONTokener
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -68,6 +80,7 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
         web.addJavascriptInterface(Bridge(this), "mygoAndroid")
         web.webViewClient = Client()
         web.webChromeClient = Chrome()
+        setupDownloads()
         setScripts(c.scripts, c.scriptFlags)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(web, Schemes.bodyScript, setOf("*"))
@@ -156,6 +169,207 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
         web.stopLoading()
         web.removeJavascriptInterface("mygoAndroid")
         web.destroy()
+    }
+
+    // ---- Downloads (local patch, cursor-bridge-app) -----------------------------------------
+    // Android's WebView hands downloads to a DownloadListener and saves nothing on its own;
+    // this host had no listener, so blob / data / http(s) downloads started by a page were
+    // dropped silently (page exports, file downloads). Saved to the public Downloads folder:
+    //   blob: / data: — the page's own bytes, read through the page and written to MediaStore
+    //                   (Downloads) on Android 10+; older releases fall back to the app's own
+    //                   external Downloads directory.
+    //   http(s):      — handed to DownloadManager with the page's cookies and user agent.
+    private fun setupDownloads() {
+        web.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            if (url.isNullOrBlank()) return@setDownloadListener
+            val lower = url.lowercase()
+            if (lower.startsWith("blob:") || lower.startsWith("data:")) {
+                // DownloadListener 拿不到 a[download] 的文件名（blob/data 没有响应头）：先向页面
+                // 取它点击下载锚点前写下的建议名（window.__bridgeDownloadName，读后即清）。
+                web.evaluateJavascript("(function(){try{var n=window.__bridgeDownloadName||'';window.__bridgeDownloadName='';return n}catch(e){return ''}})()") { raw ->
+                    val hinted = decodeJsString(raw).orEmpty().trim()
+                    val name = if (hinted.isNotEmpty()) sanitizeDownloadName(hinted) else downloadFileName(url, contentDisposition)
+                    saveSyntheticDownload(url, name, mimetype)
+                }
+                return@setDownloadListener
+            }
+            val name = downloadFileName(url, contentDisposition)
+            when {
+                lower.startsWith("http://") || lower.startsWith("https://") -> saveHttpDownload(url, userAgent, name, mimetype)
+                else -> toast("无法下载：不支持的地址")
+            }
+        }
+    }
+
+    private fun toast(message: String) {
+        val app = web.context.applicationContext
+        ui.post { Toast.makeText(app, message, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun downloadFileName(url: String, contentDisposition: String?): String {
+        var name = ""
+        val cd = contentDisposition?.trim().orEmpty()
+        if (cd.isNotEmpty()) {
+            val star = Regex("filename\\*=([^']*)''([^;]+)", RegexOption.IGNORE_CASE).find(cd)
+            if (star != null) {
+                try { name = java.net.URLDecoder.decode(star.groupValues[2].trim(), star.groupValues[1].ifBlank { "UTF-8" }) } catch (_: Exception) { }
+            }
+            if (name.isEmpty()) {
+                val m = Regex("filename=\"([^\"]+)\"").find(cd) ?: Regex("filename=([^;]+)").find(cd)
+                if (m != null) name = m.groupValues[1].trim()
+            }
+            if (name.isEmpty() && !cd.contains('=') && !cd.contains(';')) name = cd
+        }
+        if (name.isEmpty() && !url.startsWith("blob:", true) && !url.startsWith("data:", true)) {
+            name = try { Uri.decode(Uri.parse(url).lastPathSegment ?: "") } catch (_: Exception) { "" }
+        }
+        return sanitizeDownloadName(name)
+    }
+
+    private fun sanitizeDownloadName(raw: String): String {
+        var name = raw.substringAfterLast('/').substringAfterLast('\\')
+        name = name.replace(Regex("[\\u0000-\\u001f\\u007f]"), "_").trim()
+        if (name.isEmpty() || name == "." || name == "..") name = "download"
+        if (name.length > 160) name = name.take(160)
+        return name
+    }
+
+    private fun decodeJsString(raw: String?): String? {
+        if (raw.isNullOrEmpty() || raw == "null") return null
+        return try {
+            when (val v = JSONTokener(raw).nextValue()) {
+                is String -> v
+                else -> null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun saveHttpDownload(url: String, userAgent: String?, name: String, mime: String?) {
+        try {
+            val app = web.context.applicationContext
+            val dm = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(Uri.parse(url))
+                .setTitle(name)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            if (!mime.isNullOrBlank()) req.setMimeType(mime)
+            if (!userAgent.isNullOrBlank()) req.addRequestHeader("User-Agent", userAgent)
+            val cookie = CookieManager.getInstance().getCookie(url)
+            if (!cookie.isNullOrBlank()) req.addRequestHeader("Cookie", cookie)
+            dm.enqueue(req)
+            toast("已开始下载：$name")
+        } catch (e: Exception) {
+            toast("下载失败：${e.message ?: e.toString()}")
+        }
+    }
+
+    private fun cleanupSyntheticDownload() {
+        web.evaluateJavascript("(function(){try{window.__mygoDl=null;window.__mygoDlErr=''}catch(e){}})()", null)
+    }
+
+    private fun saveSyntheticDownload(url: String, name: String, mime: String?) {
+        val js = "(function(){try{window.__mygoDl=null;window.__mygoDlErr='';var u=" + JSONObject.quote(url) + ";" +
+            "if(u.indexOf('data:')===0){var comma=u.indexOf(',');var head=u.substring(5,comma);var body=u.substring(comma+1);" +
+            "var isB64=head.indexOf(';base64')>=0;var b64=isB64?body:btoa(unescape(encodeURIComponent(decodeURIComponent(body))));" +
+            "window.__mygoDl={b64:b64,mime:head.split(';')[0]||'application/octet-stream'};return 'ok'}" +
+            "fetch(u).then(function(r){return r.arrayBuffer()}).then(function(buf){var bytes=new Uint8Array(buf);var s='';var CH=0x8000;" +
+            "for(var i=0;i<bytes.length;i+=CH){s+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH))}" +
+            "window.__mygoDl={b64:btoa(s),mime:" + JSONObject.quote(mime ?: "") + "||'application/octet-stream'}})" +
+            ".catch(function(e){window.__mygoDlErr=String(e)});return 'ok'}catch(e){window.__mygoDlErr=String(e);return 'err'}})()"
+        web.evaluateJavascript(js, null)
+        val deadline = System.currentTimeMillis() + 30000
+        fun poll() {
+            if (System.currentTimeMillis() > deadline) { cleanupSyntheticDownload(); toast("保存失败：读取文件超时"); return }
+            web.evaluateJavascript("(window.__mygoDlErr?('E:'+window.__mygoDlErr):(window.__mygoDl?('K:'+window.__mygoDl.mime+':'+window.__mygoDl.b64.length):''))") { raw ->
+                val value = decodeJsString(raw).orEmpty()
+                when {
+                    value.isEmpty() -> ui.postDelayed({ poll() }, 60)
+                    value.startsWith("E:") -> { cleanupSyntheticDownload(); toast("保存失败：" + value.substring(2)) }
+                    else -> {
+                        val parts = value.split(":", limit = 3)
+                        val outMime = parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { if (mime.isNullOrBlank()) it else mime } ?: "application/octet-stream"
+                        val total = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                        streamSyntheticDownload(name, outMime, total)
+                    }
+                }
+            }
+        }
+        ui.postDelayed({ poll() }, 60)
+    }
+
+    private fun openDownloadSink(name: String, mime: String): Pair<OutputStream, Uri?>? {
+        val ctx = web.context
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = ctx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+                val out = resolver.openOutputStream(uri)
+                if (out == null) { resolver.delete(uri, null, null); return null }
+                Pair(out, uri)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
+                dir.mkdirs()
+                var file = File(dir, name)
+                if (file.exists()) {
+                    val dot = name.lastIndexOf('.')
+                    val stem = if (dot > 0) name.substring(0, dot) else name
+                    val ext = if (dot > 0) name.substring(dot) else ""
+                    var n = 2
+                    while (file.exists()) { file = File(dir, "$stem ($n)$ext"); n += 1 }
+                }
+                Pair(FileOutputStream(file), null)
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun finishDownloadSink(uri: Uri?, ok: Boolean) {
+        if (uri == null) return
+        try {
+            val resolver = web.context.contentResolver
+            if (ok) resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            else resolver.delete(uri, null, null)
+        } catch (_: Exception) { }
+    }
+
+    private fun streamSyntheticDownload(name: String, mime: String, totalB64: Int) {
+        val sink = openDownloadSink(name, mime)
+        if (sink == null) { cleanupSyntheticDownload(); toast("保存失败：无法创建文件"); return }
+        val (out, uri) = sink
+        var offset = 0
+        fun done(ok: Boolean, err: String = "") {
+            try { out.close() } catch (_: Exception) { }
+            cleanupSyntheticDownload()
+            finishDownloadSink(uri, ok)
+            if (ok) toast("已保存到下载：$name") else toast("保存失败：" + err.ifBlank { "未知错误" })
+        }
+        fun next() {
+            val remaining = totalB64 - offset
+            if (remaining <= 0) { done(true); return }
+            val len = minOf(65536, remaining)
+            web.evaluateJavascript("window.__mygoDl.b64.substr($offset, $len)") { raw ->
+                val chunk = decodeJsString(raw).orEmpty()
+                if (chunk.isEmpty()) {
+                    done(false, "读取数据失败")
+                    return@evaluateJavascript
+                }
+                try {
+                    out.write(android.util.Base64.decode(chunk, android.util.Base64.DEFAULT))
+                } catch (e: Exception) {
+                    done(false, e.message ?: "写入失败")
+                    return@evaluateJavascript
+                }
+                offset += chunk.length
+                ui.postDelayed({ next() }, 0)
+            }
+        }
+        next()
     }
 
     private fun reportState() {

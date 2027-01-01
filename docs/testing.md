@@ -150,3 +150,8 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:
 - 隔离服务的 localhost.run 隧道不稳定、延迟高，重连换域名后需更新 `executionRemoteUrl` 与 App 设备地址。
 - 旧版执行服务（<0.3.80）无 `?shell=1`：首页第一下返回会开网页侧栏（见 S8）；本机已安装 0.3.80，具备完整壳模式。
 - 写操作（发消息/停止/回答/删除会话）在隔离服务上会连到本机真实 Agent Host；未做专门隔离，测试时避免误操作真实会话。
+
+## 6. v0.2.7 下载通道验收（2027-01-01）
+
+- 设备页 `?shell=1` 页面内：导出会话长图 → 保存弹层「下载到手机」、导出会话 Markdown → 「下载到手机」、文件查看器下载按钮 → 文件写入公共 Downloads（`/sdcard/Download/<页面建议文件名>`，MediaStore `is_pending=0`）；页面 toast「已开始下载」+ 原生 Toast「已保存到下载：<文件名>」；同名文件自动编号（`name (1).ext`）。
+- 依赖桥接 0.3.92+ 页面（CSP `connect-src 'self' blob:` 与 `window.__bridgeDownloadName`）；旧桥接页面文件名会回落为 `download`，CSP 未放开 blob: 时读取失败并提示「保存失败」。

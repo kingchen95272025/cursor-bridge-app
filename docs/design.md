@@ -1213,6 +1213,7 @@ cursor-bridge-app/
 - 实测：页面内 blob（`URL.createObjectURL` + `a.download`）、`data:`、同源 https 三种下载均不触发 `OnWillDownload`、不落盘（`files/Downloads` 目录都未创建）。
 - 根因：Mygo 的 Android 宿主 `WebWindow` 未调用 `WebView.setDownloadListener`；Go 侧 `DownloadStarted` 只有 darwin / linux 实现；`internal/mobile` 无下载 wire 消息。`OnWillDownload` 空回调在 Android 不会被调用。
 - 建议：给 Mygo 增加 Android 下载链路（`setDownloadListener` → wire 事件 → Go `DownloadStarted` + HTTP 下载落 `App.Path(PathDownloads)`；blob / data 需 JS 侧补齐）；或 App 侧经 PreloadScript 自建下载通道。期间在页面/文档说明「Android 下载暂不可用」。
+- **后续（0.2.7 已实现）**：采用「Kotlin 侧 `setDownloadListener` 本地补丁（不经 Go wire）+ 页面 `window.__bridgeDownloadName` 传名 + 桥接 CSP `connect-src blob:`」方案，blob / data / http(s) 下载均可落盘公共 Downloads；详见 §26。
 
 ### 18.5 清除凭据与重新验证（续验收）
 
@@ -1478,3 +1479,29 @@ cursor-bridge-app/
   - 通知跳转（`am start --es mygo.notification`，与通知点击同一处理链路）：打开 conv-live 后注入页面标记 → 同会话通知 → 标记保留、URL 不变（不重载）；换 conv-mixed 通知 → 页面重载并切到目标会话；
   - 扫码：点击「扫码添加」→ 首次相机权限弹窗 → 允许后进入独立全屏「扫码添加」页面（提示条 + 相机预览铺满 + 取消扫码按钮）；系统返回 → 回编辑页且表单保留；再次扫码可正常重开；点击「取消扫码」→ 回编辑页。
 - 未覆盖：二维码识别成功回调（模拟器无真实摄像头画面）；下拉通知栏真实点击（本次模拟器上观察到一次未携带 extra 的 LAUNCHER 启动，跳转逻辑以上述等价 intent 路径验证）。
+
+
+---
+
+## 26. WebView 原生下载通道（0.2.7，2027-01-01）
+
+### 26.1 背景与根因
+
+- 现象：远程控制页在 App 内「下载到手机」（导出长图 / 导出 Markdown / 文件查看器下载）点击后页面 toast「已开始下载」，但手机里没有文件；浏览器 / PWA 正常。
+- 根因（§18.4）：Android WebView 自身不保存下载，必须 `WebView.setDownloadListener`；Mygo 的 Android 宿主 `WebWindow` 未注册下载监听 —— `OnWillDownload` 空回调在 Android 不会被调用；`navigator.share` / `navigator.canShare` 在 WebView 中为 undefined（实测），页面只能走 `<a download>`（blob URL），被静默丢弃。
+
+### 26.2 实现（本地 Mygo 补丁 + 页面配合）
+
+- `third_party/mygo/internal/mobile/android/mygo/src/main/java/dev/mygo/WebWindow.kt`：`init` 调 `setupDownloads()`；`web.setDownloadListener`：
+  - `blob:` / `data:`：先 `evaluateJavascript` 读页面建议名（`window.__bridgeDownloadName`，读后即清；DownloadListener 对 blob 拿不到 `a[download]` 名称、`contentDisposition` 为空），再让页面把 blob 读成 base64（`window.__mygoDl`；轮询 60ms、上限 30s），按 64K 字符分块取回解码写入公共 Downloads —— Android 10+ `MediaStore.Downloads`（`RELATIVE_PATH=Download`、`IS_PENDING` 1→0 收尾，失败删除；同名自动编号），旧版写 app 外部 Downloads 目录；成功 Toast「已保存到下载：<文件名>」。
+  - `http(s):`：交系统 `DownloadManager`（带页面 Cookie 与 User-Agent，通知栏显示，落公共 Downloads）。
+- 页面侧（桥接仓库 0.3.92）：`saveBlobDownload` 与图片查看器下载在 `anchor.click()` 前写 `window.__bridgeDownloadName = 文件名`；CSP `connect-src 'self' blob:`（壳层在页面上下文 `fetch(blob:)` 读字节需要）。
+- 注意：`third_party/mygo` 是项目内模块副本，升级 Mygo 时需保留该补丁（与 #4670 一并）。
+
+### 26.3 模拟器验收（2027-01-01，`cursor-bridge-api36`，0.2.7 APK）
+
+- 安装 `build/android/cursor-bridge-0.2.7.apk`（arm64，x86_64 模拟器经 ARM 转译运行），隔离服务 + `tunnel-test`。
+- 文件查看器图片预览（`conv-img` 文件引用 `shot.png`）→ 下载按钮 → `/sdcard/Download/shot.png`（12363B，PNG 魔数正确）。
+- 导出会话长图 → 保存弹层「下载到手机」→ `/sdcard/Download/conversation-conv-img.png`（72210B，PNG 正确）；导出会话 Markdown → `conversation-conv-img.md`（135B，内容正确）；重复下载自动编号 `conversation-conv-img (1).md`。
+- `content query --uri content://media/external/downloads`：`is_pending=0`，`_display_name` 为页面建议的文件名。
+- 0.2.6 首版补丁时因 CSP 未放开 `blob:` 出现 `Refused to connect to blob:... connect-src 'self'`（页面读取 blob 失败）——已在桥接 0.3.92 CSP 修复。
