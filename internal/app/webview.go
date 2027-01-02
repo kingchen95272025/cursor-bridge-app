@@ -90,13 +90,17 @@ func (a *App) openMachineTarget(id, conversationID string) {
 	// Every page load gets these document-start scripts:
 	//  1. the saved shell session cookie (so opening a device does not ask to
 	//     sign in again),
-	//  2. a safe-area neutralizer: Mygo's Android host keeps the embedded
-	//     WebView itself inside the system bars, while the WebView still
-	//     reports env(safe-area-inset-top/bottom) to the page, so the page's
-	//     own safe-area paddings would be applied a second time (a blank band
-	//     above its header and below the composer). The script fetches the
-	//     page's stylesheet, replaces those env() values with 0px and appends
-	//     the copy last, so the page fills the space it is actually given, and
+	//  1b. the page's background painted before its stylesheet loads: the page
+	//     declares <meta name="color-scheme" content="light dark">, so under a
+	//     dark system theme the web view's first canvas is dark (#121212)
+	//     until the page applies its own (saved, light) theme — the dark flash
+	//     while the page loads. The rule has no !important and the page's own
+	//     :root background / inline colorScheme replace it once applied, and
+	//  2. the safe-area source: the embedded WebView fills the whole screen
+	//     and an Android WebView reports env(safe-area-inset-*) as 0, so the
+	//     host pushes the covered room in window.__mygoSafeArea and this
+	//     script re-appends the page's stylesheet with each env() replaced by
+	//     that value — the page's header and dock keep clear of the bars, and
 	//  3. the shell-mode "back to device list" hook the page's sidebar entry
 	//     calls (window.__bridgeShellOpenDeviceList()).
 	// Paint the window (the areas around the embedded web view, under the
@@ -108,10 +112,12 @@ func (a *App) openMachineTarget(id, conversationID string) {
 	pageBg := a.machinePageBackground()
 	a.setWindowBackground(pageBg)
 	opts := mygo.WebViewOptions{BackgroundColor: pageBg}
-	scripts := make([]string, 0, 3)
+	scripts := make([]string, 0, 5)
 	if s := a.cookieSeedScript(m); s != "" {
 		scripts = append(scripts, s)
 	}
+	scripts = append(scripts, bootBackgroundScript(pageBg))
+	scripts = append(scripts, safeAreaBootScript())
 	scripts = append(scripts, safeAreaOverrideScript())
 	scripts = append(scripts, shellDeviceListScript())
 	opts.Page.PreloadScript = strings.Join(scripts, "\n")
@@ -282,16 +288,55 @@ func validCookieToken(v string) bool {
 	return true
 }
 
-// safeAreaOverrideScript returns a document-start script that neutralizes the
-// page's env(safe-area-inset-*) paddings: the embedded WebView is already laid
-// out inside the system bars by Mygo, so the page's own safe-area padding
-// would add a second blank band above the header and below the composer.
-// It re-appends the page's stylesheet with those env() values replaced by
-// 0px (same rules, later in the cascade), so the page fills the WebView.
-// The appended composer rules keep the outer dock strip on the page
-// background, keep the dock's bottom inset equal to its top inset, and give
-// the input card large bottom corners so they nest inside the phone's
-// rounded display corners.
+// bootBackgroundScript returns a document-start script that paints the page
+// with the execution page's background, and tells the browser the matching
+// color scheme, before the page's stylesheet loads. The page declares
+// <meta name="color-scheme" content="light dark">, so under a dark system
+// theme the web view draws its first canvas dark (#121212) until the page's
+// own theme (its saved choice, light) is applied — a dark flash while the
+// page loads. The injected rule carries no !important: the page's own :root
+// background (higher specificity, loaded later) and its inline colorScheme
+// replace it as soon as they apply.
+func bootBackgroundScript(bg string) string {
+	hex := normalizeHexColor(bg)
+	if hex == "" {
+		hex = lightPageBackground
+	}
+	scheme := "light only"
+	if hexIsDark(hex) {
+		scheme = "dark"
+	}
+	return `(function(){function add(){if(document.getElementById("mygo-boot-bg"))return true;var d=document.documentElement;if(!d)return false;var st=document.createElement("style");st.id="mygo-boot-bg";st.textContent="html{background:` + hex + `;color-scheme:` + scheme + `}";(document.head||d).appendChild(st);return true;}if(!add()){try{new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}catch(e){}}})();`
+}
+
+// safeAreaBootScript returns a document-start script that lays the page's
+// first screen out with the safe-area insets from the very first frame: the
+// page's own stylesheet reads env(safe-area-inset-*), which an Android WebView
+// reports as 0, so without this the header sits at the top edge and the dock
+// at the bottom edge until safeAreaOverrideScript's copy of the stylesheet
+// arrives (a second or more later on a slow link) and both jump into place.
+// The header rows (topbar, sidebar head) and the composer dock take the insets
+// from CSS variables filled from window.__mygoSafeArea; the override
+// stylesheet, once it loads, carries the same rules with the same values.
+func safeAreaBootScript() string {
+	return `(function(){var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";function css(){var sa=window.__mygoSafeArea||{};var t=Number(sa.top);if(!(t>0))t=0;var b=Number(sa.bottom);if(!(b>0))b=0;return "html{--mygo-safe-top:"+t+"px;--mygo-safe-bottom:"+b+"px}"+".cx-topbar{padding-top:calc((6px + var(--mygo-safe-top)) / var(--cx-zoom, 1))!important}"+".cx-side-head{padding-top:calc((12px + var(--mygo-safe-top)) / var(--cx-zoom, 1))!important}"+".cx-composer{padding-bottom:calc((8px + var(--mygo-safe-bottom)) / var(--cx-zoom, 1))!important}"+extra;}var last="";function render(){if(!document.documentElement)return false;var c=css();if(c===last)return true;last=c;var st=document.getElementById("mygo-safe-boot");if(!st){st=document.createElement("style");st.id="mygo-safe-boot";(document.head||document.documentElement).appendChild(st);}st.textContent=c;return true;}window.addEventListener("mygo-safe-area",function(){render();});if(!render()){try{new MutationObserver(function(m,o){if(render())o.disconnect();}).observe(document,{childList:true,subtree:true});}catch(e){}}})();`
+}
+
+// safeAreaOverrideScript returns a document-start script that gives the page
+// the room the system's bars cover, which an Android WebView does not report
+// through env(safe-area-inset-*): the embedded web view now fills the whole
+// screen (see WebWindow.insetsChanged in the mygo host patch), so the page's
+// own safe-area paddings are what keep its header clear of the status bar and
+// its dock clear of the gesture bar. The host tells the page those insets in
+// window.__mygoSafeArea (DIPs; pushed on every insets change and navigation).
+//
+// The script re-appends the page's stylesheet with each env() replaced by the
+// matching value from window.__mygoSafeArea (same rules, later in the
+// cascade), and re-renders it whenever the host pushes new insets (keyboard,
+// rotation). The appended composer rules keep the outer dock strip on the
+// page background, drop its top edge, and give the input card large bottom
+// corners so they nest inside the phone's rounded display corners; the dock's
+// bottom padding stays the page's own (8px + the bottom inset).
 //
 // The stylesheet is fetched from the same versioned URL the page itself links
 // (the bridge's index HTML stamps its /execution.css link with ?v=<stamp>) and
@@ -300,7 +345,7 @@ func validCookieToken(v string) bool {
 // deployed stylesheet. Without a stamped link it falls back to a timestamp
 // query so the request still bypasses caches.
 func safeAreaOverrideScript() string {
-	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px")+extra;var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(document.getElementById("mygo-safe-override"))return;if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}var q="";try{var link=document.querySelector('link[href*="execution.css"]');var m=link?/[?&]v=([^&#]*)/.exec(link.getAttribute("href")||""):null;if(m&&m[1])q="v="+m[1]+"&";}catch(e){}fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
+	return `(function(){var raw="",started=false,extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";function safeCss(css){var sa=window.__mygoSafeArea||{};var px=function(k){var v=Number(sa[k]);return (isFinite(v)&&v>0?v:0)+"px";};var v={top:px("top"),right:px("right"),bottom:px("bottom"),left:px("left")};return css.replace(/env\(\s*safe-area-inset-(top|right|bottom|left)[^)]*\)/g,function(_,k){return v[k];});}var last="";function render(){if(!raw)return;var c=safeCss(raw)+extra;if(c===last)return;last=c;var st=document.getElementById("mygo-safe-override");if(!st){st=document.createElement("style");st.id="mygo-safe-override";var host=document.head||document.documentElement;if(!host)return;host.appendChild(st);}st.textContent=c;}function go(){if(started)return;started=true;var q="";try{var link=document.querySelector('link[href*="execution.css"]');var m=link?/[?&]v=([^&#]*)/.exec(link.getAttribute("href")||""):null;if(m&&m[1])q="v="+m[1]+"&";}catch(e){}fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(css){raw=css;render();}).catch(function(){});}window.addEventListener("mygo-safe-area",render);function start(){if(started)return;if(!document.documentElement){document.addEventListener("DOMContentLoaded",start,{once:true});return;}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start,{once:true});else start();window.addEventListener("load",start,{once:true});})();`
 }
 
 // shellDeviceListScript returns the document-start script that exposes
@@ -769,3 +814,4 @@ func pageFreshnessProbeScript() string {
   }
 })()`
 }
+

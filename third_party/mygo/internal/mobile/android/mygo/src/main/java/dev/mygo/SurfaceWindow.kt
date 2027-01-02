@@ -36,7 +36,16 @@ import android.view.inputmethod.InputMethodManager
 class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
     /** The window's number, which views' own id would shadow. */
     private val wid: Long = id
-    private val surface = Surface(context)
+    // Local patch (cursor-bridge-app): the surface sits above the window's
+    // views and is translucent wherever Go paints nothing, so a web view held
+    // under it (WebWindow) shows through. Both are set before the surface is
+    // created: changing them later tears the surface down and makes a frame
+    // of the window show black — the flash on opening a device page / a cold
+    // start (previously done on the first hold, box.post below).
+    private val surface = Surface(context).apply {
+        setZOrderOnTop(true)
+        holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+    }
     /** The surface, and under it the views it holds. */
     private val box: android.widget.FrameLayout = object : android.widget.FrameLayout(context) {
         override fun onAttachedToWindow() {
@@ -213,16 +222,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         clip.clipChildren = true
         clip.addView(w.view, android.widget.FrameLayout.LayoutParams(0, 0))
         box.addView(clip, 0, android.widget.FrameLayout.LayoutParams(0, 0))
-        if (held.isEmpty()) {
-            // Not now: Go waits for this call, and the surface going waits
-            // for Go.
-            box.post {
-                surface.setZOrderOnTop(true)
-                surface.holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
-                box.removeView(surface)
-                box.addView(surface, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
-            }
-        }
+        // Local patch (cursor-bridge-app): the surface is z-ordered on top and
+        // translucent from its creation (see the surface property), so holding
+        // a view no longer tears it down and re-adds it.
         held.add(Held(w, clip).apply { show(false) })
     }
 

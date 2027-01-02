@@ -84,6 +84,13 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
         setScripts(c.scripts, c.scriptFlags)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(web, Schemes.bodyScript, setOf("*"))
+            // Local patch (cursor-bridge-app): the app's page fills the whole
+            // screen now and keeps its header and dock clear of the system
+            // bars itself. An Android WebView reports env(safe-area-inset-*)
+            // as 0 even when it covers the bars, so the host tells the page
+            // the covered room in window.__mygoSafeArea (DIPs), updated on
+            // every insets change and page navigation.
+            WebViewCompat.addDocumentStartJavaScript(web, SafeAreaDefaultScript, setOf("*"))
         }
         // The web view's own background, which the bars around it take,
         // until the app gives one.
@@ -101,15 +108,53 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
         frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    /** Lays the page out inside the system's bars and above the keyboard. */
+    /**
+     * Lays the page out over the whole window (edge to edge, under the status
+     * and navigation bars and the cutout) and above the keyboard.
+     *
+     * Local patch (cursor-bridge-app): the host used to keep the page inside
+     * the system's bars with margins, which left the page not filling the
+     * screen (the bar areas only showed the window background) and made the
+     * page height jump between full screen and the safe area while it loaded.
+     * The page fills the screen now and keeps its header and dock clear of
+     * the bars itself; only the keyboard still shrinks it (bottom margin), as
+     * before. The left and right bars (landscape) keep their margins: the
+     * page has no left/right safe-area rules.
+     */
     override fun insetsChanged() {
         val c = covered()
         val lp = web.layoutParams as FrameLayout.LayoutParams
-        if (lp.leftMargin != c[1] || lp.topMargin != c[0] || lp.rightMargin != c[3] || lp.bottomMargin != maxOf(c[2], c[4])) {
-            lp.setMargins(c[1], c[0], c[3], maxOf(c[2], c[4]))
+        val bottom = c[4]
+        if (lp.leftMargin != c[1] || lp.topMargin != 0 || lp.rightMargin != c[3] || lp.bottomMargin != bottom) {
+            lp.setMargins(c[1], 0, c[3], bottom)
             web.layoutParams = lp
         }
+        pushSafeArea(false)
         reportSize()
+    }
+
+    /**
+     * Tells the page, in window.__mygoSafeArea (DIPs), how much of it the
+     * system's bars cover: the top (status bar / cutout) and the bottom
+     * (navigation bar / gesture bar, leaving out what the keyboard takes —
+     * the keyboard shrinks the web view instead). The left and right bars
+     * keep their margins, so the page needs no room for them.
+     */
+    private var safeAreaJs = ""
+
+    private fun pushSafeArea(force: Boolean = true) {
+        val c = covered()
+        val d = context.resources.displayMetrics.density.toFloat().takeIf { it > 0f } ?: 1f
+        val top = c[0] / d
+        val bottom = maxOf(0, c[2] - c[4]) / d
+        val js = "window.__mygoSafeArea={top:$top,right:0,bottom:$bottom,left:0};" +
+            "try{window.dispatchEvent(new Event('mygo-safe-area'))}catch(e){}"
+        // Same insets as last time (a navigation resets the page's copy, so
+        // onPageStarted/onPageCommitVisible pass force): don't make the page
+        // re-run its style with the same numbers.
+        if (!force && js == safeAreaJs) return
+        safeAreaJs = js
+        web.evaluateJavascript(js, null)
     }
 
     override fun setBackground(argb: Int) {
@@ -432,11 +477,15 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
             Go.send(Event.navigationStarted(id, url))
             Go.send(Event.navigationCommitted(id, url))
             reportState()
+            // Local patch (cursor-bridge-app): a reload or navigation makes a
+            // new document, so the page's safe area is told again.
+            pushSafeArea()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             pageShown = true
             HostImpl.drew = true
+            pushSafeArea()
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -605,6 +654,13 @@ internal inline fun <reified T> fileChooserResult(
     }
     return parseResult()
 }
+
+/**
+ * Local patch (cursor-bridge-app): the page's safe area starts empty until
+ * WebWindow.pushSafeArea tells the real one (window.__mygoSafeArea, DIPs).
+ */
+private const val SafeAreaDefaultScript =
+    "window.__mygoSafeArea=window.__mygoSafeArea||{top:0,right:0,bottom:0,left:0};"
 
 /**
  * The app's schemes: Android's web view loads none of its own, so they

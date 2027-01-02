@@ -8,12 +8,14 @@ import (
 // WebView: the page's own header and safe-area padding are the only chrome, so
 // there is no extra native title bar above it.
 //
-// The WebView is placed in the overlay layer covering the whole window
-// (including the status bar and navigation bar areas). The native UI root
-// keeps ordinary content inside the system bars, but the page inside the
-// WebView adds its own env(safe-area-inset-*) padding; placing the WebView
-// inside the padded content would apply the insets twice and leave blank bars
-// above the page header and below the composer.
+// The WebView is placed in the overlay layer covering the whole window and the
+// host lets it fill the screen edge to edge (under the status and navigation
+// bars too, see WebWindow.insetsChanged in the mygo host patch): the page
+// itself keeps its header and dock clear of the bars with the safe-area
+// insets the host pushes (window.__mygoSafeArea, see safeAreaOverrideScript).
+// Placing the WebView inside the native UI's padded content would leave blank
+// bars above the page header and below the composer and make the page height
+// jump while it loads.
 //
 // Android's system back (full-screen back gesture / back key) is delivered to
 // the native UI as Escape/KeyBack while this view asks for them: the page's

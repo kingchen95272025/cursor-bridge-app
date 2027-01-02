@@ -189,12 +189,14 @@ func TestSafeAreaOverrideScript(t *testing.T) {
 	script := safeAreaOverrideScript()
 	for _, want := range []string{
 		`id="mygo-safe-override"`,
+		`window.__mygoSafeArea`,
+		`window.addEventListener("mygo-safe-area",render)`,
 		`link[href*="execution.css"]`,
 		`/[?&]v=([^&#]*)/`,
 		`fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"})`,
-		`env\(\s*safe-area-inset-`,
+		`env\(\s*safe-area-inset-(top|right|bottom|left)[^)]*\)`,
 		`.cx-composer{background:var(--bg)!important`,
-		`window.addEventListener("load",apply,{once:true})`,
+		`window.addEventListener("load",start,{once:true})`,
 		`.catch(function(){})`,
 	} {
 		if !strings.Contains(script, want) {
@@ -206,6 +208,12 @@ func TestSafeAreaOverrideScript(t *testing.T) {
 	}
 	if strings.Contains(script, "`") {
 		t.Error("override script must not contain backticks")
+	}
+	// The body now fills the screen, so the dock keeps the page's own bottom
+	// padding (8px + the bottom inset); forcing it to 8px put the composer
+	// inside the gesture bar.
+	if strings.Contains(script, "padding-bottom:8px") {
+		t.Error("override script must not pin the composer's bottom padding")
 	}
 }
 
@@ -285,5 +293,56 @@ func TestReadPageBackground(t *testing.T) {
 	}
 	if got := readPageBackground(path); got != lightPageBackground {
 		t.Fatalf("invalid file: got %q, want %q", got, lightPageBackground)
+	}
+}
+
+func TestBootBackgroundScript(t *testing.T) {
+	light := bootBackgroundScript("#f5f5f5")
+	for _, want := range []string{
+		`id="mygo-boot-bg"`,
+		`html{background:#f5f5f5;color-scheme:light only}`,
+		`MutationObserver`,
+		`document.documentElement`,
+	} {
+		if !strings.Contains(light, want) {
+			t.Errorf("light boot script missing %q", want)
+		}
+	}
+	// No !important: the page's own :root background and inline colorScheme
+	// must take over once its stylesheet and script apply.
+	if strings.Contains(light, "!important") {
+		t.Error("boot script must not use !important")
+	}
+	dark := bootBackgroundScript("#101217")
+	if !strings.Contains(dark, `html{background:#101217;color-scheme:dark}`) {
+		t.Errorf("dark boot script wrong: %s", dark)
+	}
+	if got := bootBackgroundScript(""); !strings.Contains(got, "#f5f5f5") {
+		t.Errorf("empty background should fall back to light, got %s", got)
+	}
+	if strings.Contains(light, "`") {
+		t.Error("boot script must not contain backticks")
+	}
+}
+
+func TestSafeAreaBootScript(t *testing.T) {
+	script := safeAreaBootScript()
+	for _, want := range []string{
+		`id="mygo-safe-boot"`,
+		`window.__mygoSafeArea`,
+		`--mygo-safe-top`,
+		`--mygo-safe-bottom`,
+		`.cx-topbar{padding-top:calc((6px + var(--mygo-safe-top)) / var(--cx-zoom, 1))!important}`,
+		`.cx-side-head{padding-top:calc((12px + var(--mygo-safe-top)) / var(--cx-zoom, 1))!important}`,
+		`.cx-composer{padding-bottom:calc((8px + var(--mygo-safe-bottom)) / var(--cx-zoom, 1))!important}`,
+		`window.addEventListener("mygo-safe-area",function(){render();})`,
+		`MutationObserver`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("safe area boot script missing %q", want)
+		}
+	}
+	if strings.Contains(script, "`") {
+		t.Error("safe area boot script must not contain backticks")
 	}
 }
