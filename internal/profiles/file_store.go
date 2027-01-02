@@ -97,12 +97,31 @@ func jsonUnmarshal(raw []byte, v any) error { return json.Unmarshal(raw, v) }
 // machine id.
 func (s *FileStore) defaultPath() string { return s.Path + ".default" }
 
+// lastUsedPath is the small file beside machines.json holding the id of the
+// machine opened last.
+func (s *FileStore) lastUsedPath() string { return s.Path + ".lastused" }
+
 // LoadDefault reads the default machine id ("" when absent).
-func (s *FileStore) LoadDefault() (string, error) {
+func (s *FileStore) LoadDefault() (string, error) { return s.loadSidecar(s.defaultPath()) }
+
+// SaveDefault writes (or removes, for "" or a blank id) the default machine id.
+func (s *FileStore) SaveDefault(id string) error { return s.saveSidecar(s.defaultPath(), id) }
+
+// LoadLastUsedID reads the last-used machine id ("" when absent).
+func (s *FileStore) LoadLastUsedID() (string, error) { return s.loadSidecar(s.lastUsedPath()) }
+
+// SaveLastUsedID writes (or removes, for "" or a blank id) the last-used
+// machine id.
+func (s *FileStore) SaveLastUsedID(id string) error { return s.saveSidecar(s.lastUsedPath(), id) }
+
+// loadSidecar reads one sidecar id file. A missing file is no record and an
+// oversized value counts as absent, so a damaged sidecar never breaks the app
+// start (an id that no longer names a machine is dropped by NewRepo too).
+func (s *FileStore) loadSidecar(path string) (string, error) {
 	if s == nil || s.Path == "" {
 		return "", nil
 	}
-	raw, err := os.ReadFile(s.defaultPath())
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
@@ -116,14 +135,14 @@ func (s *FileStore) LoadDefault() (string, error) {
 	return id, nil
 }
 
-// SaveDefault writes (or removes, for "" or a blank id) the default machine id.
-func (s *FileStore) SaveDefault(id string) error {
+// saveSidecar writes (or removes, for "" or a blank id) one sidecar id file.
+func (s *FileStore) saveSidecar(path, id string) error {
 	if s == nil || s.Path == "" {
 		return errors.New("profiles: empty store path")
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		if err := os.Remove(s.defaultPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
@@ -131,7 +150,7 @@ func (s *FileStore) SaveDefault(id string) error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.defaultPath(), []byte(id), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(id), 0o600); err != nil {
 		return err
 	}
 	return nil

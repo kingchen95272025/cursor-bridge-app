@@ -3,6 +3,7 @@ package profiles
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
@@ -287,5 +288,192 @@ func TestRepoMoveOrderAndPersist(t *testing.T) {
 	}
 	if got := labels(reloaded); got != "BDCA" {
 		t.Fatalf("reloaded order = %q", got)
+	}
+}
+
+func TestLastUsedMachinePersistAndStartup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "machines.json")
+	repo, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := repo.Add(Machine{Label: "A", BaseURL: "https://a.example.com"})
+	b, _ := repo.Add(Machine{Label: "B", BaseURL: "https://b.example.com"})
+	// With no record at all there is nothing to open.
+	if repo.LastUsedID() != "" || repo.StartupID() != "" {
+		t.Fatalf("initial lastUsed=%q startup=%q", repo.LastUsedID(), repo.StartupID())
+	}
+	// Without a last-used record the startup device is the default one.
+	if err := repo.SetDefaultID(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := repo.StartupID(); got != a.ID {
+		t.Fatalf("startup with default only = %q, want %q", got, a.ID)
+	}
+	// Switching to another device records it; the last-used device wins over
+	// the default one.
+	if err := repo.SetLastUsedID(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if repo.LastUsedID() != b.ID || repo.StartupID() != b.ID {
+		t.Fatalf("lastUsed=%q startup=%q, want %q", repo.LastUsedID(), repo.StartupID(), b.ID)
+	}
+	// Unknown ids are rejected and leave the previous record alone.
+	if err := repo.SetLastUsedID("missing-id"); err == nil {
+		t.Fatal("expected error for an unknown last-used machine")
+	}
+	if repo.LastUsedID() != b.ID || repo.StartupID() != b.ID {
+		t.Fatalf("after rejected write lastUsed=%q startup=%q", repo.LastUsedID(), repo.StartupID())
+	}
+	// A restarted repo on the same files restores the last-used device while
+	// the explicit default setting stays untouched.
+	repo2, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo2.LastUsedID() != b.ID || repo2.StartupID() != b.ID {
+		t.Fatalf("reloaded lastUsed=%q startup=%q, want %q", repo2.LastUsedID(), repo2.StartupID(), b.ID)
+	}
+	if repo2.DefaultID() != a.ID {
+		t.Fatalf("reloaded default = %q, want %q", repo2.DefaultID(), a.ID)
+	}
+	// Removing the last-used machine clears the record and falls back to the
+	// default device.
+	if err := repo2.Remove(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if repo2.LastUsedID() != "" || repo2.StartupID() != a.ID {
+		t.Fatalf("after remove lastUsed=%q startup=%q, want default %q", repo2.LastUsedID(), repo2.StartupID(), a.ID)
+	}
+	repo3, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo3.LastUsedID() != "" || repo3.StartupID() != a.ID {
+		t.Fatalf("reloaded after remove lastUsed=%q startup=%q", repo3.LastUsedID(), repo3.StartupID())
+	}
+	// Clearing the record explicitly persists as well.
+	if err := repo3.SetLastUsedID(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo3.SetLastUsedID(""); err != nil {
+		t.Fatal(err)
+	}
+	repo4, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo4.LastUsedID() != "" || repo4.StartupID() != a.ID {
+		t.Fatalf("after clear lastUsed=%q startup=%q", repo4.LastUsedID(), repo4.StartupID())
+	}
+}
+
+func TestLastUsedMachineMemoryStoreAndFallbacks(t *testing.T) {
+	repo, store, _ := newTestRepo(t)
+	a, _ := repo.Add(Machine{Label: "A", BaseURL: "https://a.example.com"})
+	b, _ := repo.Add(Machine{Label: "B", BaseURL: "https://b.example.com"})
+	if repo.StartupID() != "" {
+		t.Fatalf("startup without default or last used = %q", repo.StartupID())
+	}
+	if err := repo.SetDefaultID(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetLastUsedID(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetLastUsedID(b.ID); err != nil { // same id is a no-op
+		t.Fatalf("repeat SetLastUsedID: %v", err)
+	}
+	// The memory store keeps the record for a new repo.
+	repo2, err := NewRepo(store, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo2.LastUsedID() != b.ID || repo2.StartupID() != b.ID {
+		t.Fatalf("reloaded lastUsed=%q startup=%q", repo2.LastUsedID(), repo2.StartupID())
+	}
+	// A stored last-used id that no longer names a machine falls back to the
+	// default (the store may outlive the repo that validated it).
+	_ = repo2.Remove(b.ID)
+	if err := store.SaveLastUsedID("gone-id"); err != nil {
+		t.Fatal(err)
+	}
+	repo3, err := NewRepo(store, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo3.LastUsedID() != "" || repo3.StartupID() != a.ID {
+		t.Fatalf("stale lastUsed accepted: lastUsed=%q startup=%q", repo3.LastUsedID(), repo3.StartupID())
+	}
+}
+
+func TestLastUsedSidecarCompatAndFaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "machines.json")
+	repo, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := repo.Add(Machine{Label: "A", BaseURL: "https://a.example.com"})
+	b, _ := repo.Add(Machine{Label: "B", BaseURL: "https://b.example.com"})
+	if err := repo.SetDefaultID(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	lastUsedFile := path + ".lastused"
+	// Old data: machines.json plus a .default sidecar, no last-used sidecar.
+	if _, err := os.Stat(lastUsedFile); !os.IsNotExist(err) {
+		t.Fatalf("unexpected last-used sidecar: %v", err)
+	}
+	old, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.LastUsedID() != "" || old.StartupID() != b.ID {
+		t.Fatalf("old data lastUsed=%q startup=%q, want default %q", old.LastUsedID(), old.StartupID(), b.ID)
+	}
+	// A last-used id that no longer names a machine is ignored.
+	if err := os.WriteFile(lastUsedFile, []byte("gone-id\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale.LastUsedID() != "" || stale.StartupID() != b.ID {
+		t.Fatalf("stale lastUsed=%q startup=%q", stale.LastUsedID(), stale.StartupID())
+	}
+	// An oversized sidecar counts as no record.
+	if err := os.WriteFile(lastUsedFile, []byte(strings.Repeat("x", 200)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	over, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if over.LastUsedID() != "" || over.StartupID() != b.ID {
+		t.Fatalf("oversized lastUsed=%q startup=%q", over.LastUsedID(), over.StartupID())
+	}
+	// A damaged (binary) sidecar neither breaks the load nor wins.
+	if err := os.WriteFile(lastUsedFile, []byte("\x00\xff\xfe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	garbled, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if garbled.LastUsedID() != "" || garbled.StartupID() != b.ID {
+		t.Fatalf("garbled lastUsed=%q startup=%q", garbled.LastUsedID(), garbled.StartupID())
+	}
+	// A recorded id with surrounding whitespace is read back trimmed.
+	if err := os.WriteFile(lastUsedFile, []byte(" "+a.ID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := NewRepo(&FileStore{Path: path}, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixed.LastUsedID() != a.ID || fixed.StartupID() != a.ID {
+		t.Fatalf("fixed lastUsed=%q startup=%q, want %q", fixed.LastUsedID(), fixed.StartupID(), a.ID)
 	}
 }

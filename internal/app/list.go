@@ -879,7 +879,12 @@ type settingsToggleOptions struct {
 // settingsToggleRow is one notification-type switch inside a settings card:
 // the same icon badge + title + subtitle as settingsRow, with a switch as the
 // trailing control instead of a chevron. The switch works on a local copy and
-// reports the new value through onChange.
+// reports the new value through onChange. The whole row is tappable too: a
+// tap on the title or icon flips the switch, while a tap on the switch itself
+// is handled by the switch alone (the innermost hit target), so the two never
+// toggle twice. The row carries the checked state because a button's children
+// are presentational to assistive technology: the switch inside is not read
+// on its own.
 func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 	t := c.Theme()
 	label := o.title
@@ -892,7 +897,7 @@ func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 	}
 	v := o.value
 	row := ui.Row(ctx).FillWidth().Padding(12, 14).AlignItems(ui.Center).Gap(12).
-		Role(ui.RoleButton).Label(label)
+		Role(ui.RoleButton).Label(label).Checked(v)
 	row.Children(func() {
 		if o.icon != nil {
 			ui.Box(c).Size(34, 34).Radius(10).Background(o.tint.Alpha(0.12)).
@@ -910,6 +915,12 @@ func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 			o.onChange(v)
 		}
 	})
+	mobile.Ink(row)
+	// Clicked is read every frame so the row stays a click target; a tap on
+	// the switch leaves v already flipped by the switch and row.Clicked false.
+	if row.Clicked() && o.onChange != nil {
+		o.onChange(!v)
+	}
 }
 
 // settingsUpdateCard is the update section: check GitHub Releases for a newer

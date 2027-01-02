@@ -4,10 +4,11 @@ import "sync"
 
 // MemoryStore is an in-memory Store for tests and desktop/dev fallbacks.
 type MemoryStore struct {
-	mu        sync.Mutex
-	machines  []Machine
-	saveErr   error
-	defaultID string
+	mu         sync.Mutex
+	machines   []Machine
+	saveErr    error
+	defaultID  string
+	lastUsedID string
 }
 
 // NewMemoryStore creates an empty store.
@@ -46,6 +47,21 @@ func (s *MemoryStore) SaveDefault(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.defaultID = id
+	return nil
+}
+
+// LoadLastUsedID returns the stored last-used machine id.
+func (s *MemoryStore) LoadLastUsedID() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastUsedID, nil
+}
+
+// SaveLastUsedID stores the last-used machine id.
+func (s *MemoryStore) SaveLastUsedID(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastUsedID = id
 	return nil
 }
 

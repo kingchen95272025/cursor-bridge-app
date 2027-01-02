@@ -271,6 +271,70 @@ func TestSettingsNotifyTypeSwitchesAndHints(t *testing.T) {
 	}
 }
 
+func TestSettingsToggleRowWholeRowTap(t *testing.T) {
+	a, _ := testAppWithRepo(t)
+	dir := t.TempDir()
+	a.notifyCapable = true
+	a.notifyPrefs = newNotifyPrefsStore(dir)
+	a.tab = 1
+	tt := ui.NewTester(a.view, 390, 800)
+	if !a.notifyPrefsSnapshot().Done {
+		t.Fatal("done switch should start on")
+	}
+	if !tt.HasText("任务完成") {
+		t.Fatalf("missing done row title in %v", tt.Texts())
+	}
+	row, ok := tt.AccessByRole(ui.RoleButton, "任务完成, 会话回复完成时提醒")
+	if !ok || !row.Checked {
+		t.Fatalf("done row should read checked: %+v ok=%v", row, ok)
+	}
+	// A tap on the row's title text toggles the switch and persists the file.
+	if err := tt.Click("任务完成"); err != nil {
+		t.Fatalf("click row title: %v", err)
+	}
+	if a.notifyPrefsSnapshot().Done {
+		t.Fatal("row tap did not toggle the switch off")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "notifications.json"))
+	if err != nil || !strings.Contains(string(raw), `"done": false`) {
+		t.Fatalf("prefs after row tap = %s (err=%v)", raw, err)
+	}
+	row, ok = tt.AccessByRole(ui.RoleButton, "任务完成, 会话回复完成时提醒")
+	if !ok || row.Checked {
+		t.Fatalf("done row should read unchecked after the tap: %+v ok=%v", row, ok)
+	}
+	// A second row tap turns it back on.
+	if err := tt.Click("任务完成"); err != nil {
+		t.Fatalf("click row title again: %v", err)
+	}
+	if !a.notifyPrefsSnapshot().Done {
+		t.Fatal("second row tap did not toggle the switch back on")
+	}
+	// A tap on the switch itself toggles once: the row must not flip it a
+	// second time. The row is a leaf button in the accessibility tree (its
+	// children are presentational), so locate the row and tap where the
+	// switch sits at its right end: 14dp row padding + half of the 36dp
+	// switch.
+	row, ok = tt.AccessByRole(ui.RoleButton, "任务完成, 会话回复完成时提醒")
+	if !ok {
+		t.Fatal("switch row not found in the accessibility tree")
+	}
+	if row.Bounds.W <= 0 || row.Bounds.H <= 0 {
+		t.Fatalf("switch row has no visible bounds: %+v", row.Bounds)
+	}
+	tt.ClickAt(row.Bounds.X+row.Bounds.W-14-18, row.Bounds.Y+row.Bounds.H/2)
+	if a.notifyPrefsSnapshot().Done {
+		t.Fatal("switch tap did not toggle the switch off exactly once")
+	}
+	// The row still reads its state on screen after the switch tap.
+	if err := tt.Click("任务完成"); err != nil {
+		t.Fatalf("click row title after switch tap: %v", err)
+	}
+	if !a.notifyPrefsSnapshot().Done {
+		t.Fatal("row tap after switch tap did not toggle the switch back on")
+	}
+}
+
 func TestSettingsKeepAliveRow(t *testing.T) {
 	a, _ := testAppWithRepo(t)
 	a.notifyCapable = true
