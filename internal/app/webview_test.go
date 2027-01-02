@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -251,5 +253,37 @@ func TestSchedulePageRefreshGuards(t *testing.T) {
 	a.schedulePageRefresh(pageRefreshResumeGap)
 	if got := a.pageRefresh.lastMs; got != 0 {
 		t.Fatalf("gate marked without a webview: %d", got)
+	}
+}
+
+func TestPageBackgroundExprIgnoresTransparentBody(t *testing.T) {
+	// A body with no stylesheet yet computes rgba(0, 0, 0, 0): the expression
+	// must answer "" for it instead of #000000 (which turned the window and
+	// the system bar areas black while the page loaded).
+	if !strings.Contains(pageBackgroundExpr, "m.length >= 4 && +m[3] === 0") {
+		t.Error("page background expression must skip a fully transparent body background")
+	}
+	if !strings.Contains(pageBackgroundExpr, `getPropertyValue("--bg")`) {
+		t.Error("page background expression must read the page's --bg property first")
+	}
+}
+
+func TestReadPageBackground(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "page-background")
+	if got := readPageBackground(path); got != lightPageBackground {
+		t.Fatalf("missing file: got %q, want %q", got, lightPageBackground)
+	}
+	if err := os.WriteFile(path, []byte("#101217\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readPageBackground(path); got != darkPageBackground {
+		t.Fatalf("saved dark: got %q, want %q", got, darkPageBackground)
+	}
+	if err := os.WriteFile(path, []byte("not-a-color"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readPageBackground(path); got != lightPageBackground {
+		t.Fatalf("invalid file: got %q, want %q", got, lightPageBackground)
 	}
 }

@@ -21,7 +21,17 @@ import (
 // drawer or returns from a conversation to its list), and when the page is at
 // its home the shell returns to the device list.
 func (a *App) machinePageView(c *ui.Context, mp *machinePage) {
-	root := ui.Box(c).Fill()
+	// Paint the surface with the page's background too: the web view (and its
+	// empty-page color) sits over it, and any gap around it (before the page
+	// paints, or the areas under the system bars the native UI leaves to the
+	// theme background) must show the page's color, never the native shell's.
+	// As in the device list (list.go), the theme's Background is what the
+	// renderer clears the whole surface with, the system bar areas included.
+	bg := a.machinePageBackground()
+	th := *c.Theme()
+	th.Background = ui.Hex(bg)
+	c.SetTheme(&th)
+	root := ui.Box(c).Fill().Background(ui.Hex(bg))
 	if mp.web != nil {
 		ui.Overlay(c, func() {
 			ui.WebView(c, mp.web).Absolute().Top(0).Left(0).Right(0).Bottom(0)

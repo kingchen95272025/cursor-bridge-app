@@ -35,6 +35,9 @@ type machinePage struct {
 	baseURL string
 	origin  string
 	web     *mygo.WebView
+	// bg is the background last set on the web view (its empty-page color
+	// until the page paints); guarded by App.mu.
+	bg string
 }
 
 // openMachine shows a machine's own remote-control page (with ?shell=1) in the
@@ -96,7 +99,15 @@ func (a *App) openMachineTarget(id, conversationID string) {
 	//     the copy last, so the page fills the space it is actually given, and
 	//  3. the shell-mode "back to device list" hook the page's sidebar entry
 	//     calls (window.__bridgeShellOpenDeviceList()).
-	opts := mygo.WebViewOptions{}
+	// Paint the window (the areas around the embedded web view, under the
+	// system bars included) and the web view's own empty-page background with
+	// the execution page's last known background before it loads: opening a
+	// device must not flash the native shell's color (dark under a dark system
+	// theme) or a white web view while the page renders. syncPageBackground
+	// aligns both with the page's real background once it paints.
+	pageBg := a.machinePageBackground()
+	a.setWindowBackground(pageBg)
+	opts := mygo.WebViewOptions{BackgroundColor: pageBg}
 	scripts := make([]string, 0, 3)
 	if s := a.cookieSeedScript(m); s != "" {
 		scripts = append(scripts, s)
@@ -115,6 +126,7 @@ func (a *App) openMachineTarget(id, conversationID string) {
 		baseURL: m.BaseURL,
 		origin:  bridgeclient.OriginOf(m.BaseURL),
 		web:     web,
+		bg:      pageBg,
 	}
 	a.configureMachinePage(mp, m)
 	a.mu.Lock()
@@ -462,11 +474,16 @@ func (a *App) syncCookieFromWebView(id, baseURL string) {
 
 // pageBackgroundExpr evaluates the page's background color (its --bg custom
 // property, or the body background as a fallback) and returns it as #rrggbb.
-const pageBackgroundExpr = `(() => { try { const root = document.documentElement; const bg = getComputedStyle(root).getPropertyValue("--bg").trim(); if (/^#[0-9a-fA-F]{6}$/.test(bg)) return bg; const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g); if (!m || m.length < 3) return ""; return "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join(""); } catch (e) { return ""; } })()`
+// A transparent body background (the document before its stylesheet paints:
+// rgba(0, 0, 0, 0)) is not a color and answers "" — reading it as #000000 made
+// the window and the system bar areas turn black while the page loaded.
+const pageBackgroundExpr = `(() => { try { const root = document.documentElement; const bg = getComputedStyle(root).getPropertyValue("--bg").trim(); if (/^#[0-9a-fA-F]{6}$/.test(bg)) return bg; const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g); if (!m || m.length < 3) return ""; if (m.length >= 4 && +m[3] === 0) return ""; return "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join(""); } catch (e) { return ""; } })()`
 
 // syncPageBackground aligns the window background (and with it the Android
-// status/navigation bar areas) to the open page's background color, so the
-// system bars blend into the page.
+// status/navigation bar areas) and the web view's own empty-page background
+// to the open page's background color, so the system bars and any moment
+// without page content (a reload, a theme switch) share one color instead of
+// flashing. The color is also remembered for the next page open / launch.
 func (a *App) syncPageBackground(mp *machinePage) {
 	if mp == nil || mp.web == nil || mp.web.IsDestroyed() {
 		return
@@ -477,8 +494,33 @@ func (a *App) syncPageBackground(mp *machinePage) {
 	if err != nil {
 		return
 	}
+	hex := ""
 	if s, ok := v.(string); ok {
-		a.setWindowBackground(s)
+		hex = normalizeHexColor(s)
+	}
+	if hex == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.machineView != mp {
+		a.mu.Unlock()
+		return
+	}
+	needWeb := mp.bg != hex
+	needWin := a.bgColor != hex
+	if needWeb {
+		mp.bg = hex
+	}
+	a.mu.Unlock()
+	if !needWeb && !needWin {
+		return
+	}
+	if needWin {
+		a.rememberPageBackground(hex)
+		a.setWindowBackground(hex)
+	}
+	if needWeb {
+		_ = mp.web.SetBackgroundColor(hex)
 	}
 }
 

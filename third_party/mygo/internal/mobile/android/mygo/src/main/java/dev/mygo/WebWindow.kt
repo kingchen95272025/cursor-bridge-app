@@ -90,6 +90,14 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
         val dark = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         fill = if (dark) 0xFF121212.toInt() else android.graphics.Color.WHITE
+        // Local patch (cursor-bridge-app): paint the frame and the web view
+        // with it right away. An Android WebView has no background of its own
+        // until one is set, so before its page paints (a cold start, a reload)
+        // the area around the system bars and the page area would show two
+        // different colors; the app's background (CreateWindow) still replaces
+        // this when it gives one.
+        frame.setBackgroundColor(fill)
+        web.setBackgroundColor(fill)
         frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 

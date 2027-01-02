@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -61,6 +62,14 @@ type App struct {
 	updateNotesTag       string         // release whose notes the scroll belongs to
 
 	bgColor string // last window background color set (status/navigation bars follow it)
+
+	// pageBg is the execution page's background last seen (its light or dark
+	// theme), saved under pageBgPath and remembered across launches: opening a
+	// device paints the window, the system bar areas and the web view's empty
+	// page with it before the page's first frame, instead of the native
+	// shell's (system-theme) color or a white web view flashing through.
+	pageBg     string
+	pageBgPath string
 
 	suspended atomic.Bool
 	stopCh    chan struct{}
@@ -124,6 +133,8 @@ func New() *App {
 // status monitor. It is called from mygo.App.WhenReady.
 func (a *App) Start() error {
 	dir := userDataDir()
+	a.pageBgPath = filepath.Join(dir, "page-background")
+	a.pageBg = readPageBackground(a.pageBgPath)
 	a.logoDir = filepath.Join(dir, "logos")
 	a.logoMu.Lock()
 	a.logoCache = map[string]ui.ImageSource{}
@@ -327,6 +338,50 @@ func pageBackgroundForTheme(dark bool) string {
 		return darkPageBackground
 	}
 	return lightPageBackground
+}
+
+// readPageBackground returns the execution page's background remembered from
+// a previous run, lightPageBackground when none (or an invalid value) is
+// saved.
+func readPageBackground(path string) string {
+	if b, err := os.ReadFile(path); err == nil {
+		if hex := normalizeHexColor(string(b)); hex != "" {
+			return hex
+		}
+	}
+	return lightPageBackground
+}
+
+// machinePageBackground returns the color that stands in for the execution
+// page before its own background is known: the last one seen, light by
+// default.
+func (a *App) machinePageBackground() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pageBg == "" {
+		return lightPageBackground
+	}
+	return a.pageBg
+}
+
+// rememberPageBackground saves the execution page's background when it
+// changed, for the next page open and the next launch.
+func (a *App) rememberPageBackground(hex string) {
+	hex = normalizeHexColor(hex)
+	if hex == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.pageBg == hex {
+		a.mu.Unlock()
+		return
+	}
+	a.pageBg = hex
+	path := a.pageBgPath
+	a.mu.Unlock()
+	if path != "" {
+		_ = os.WriteFile(path, []byte(hex+"\n"), 0o600)
+	}
 }
 
 // setWindowBackground paints the window background (which on Android also
