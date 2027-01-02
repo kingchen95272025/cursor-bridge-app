@@ -3,6 +3,8 @@ package app
 import (
 	"strings"
 	"testing"
+
+	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
 )
 
 func TestShellDeviceListScript(t *testing.T) {
@@ -62,5 +64,192 @@ func TestSamePageTarget(t *testing.T) {
 		if got := samePageTarget(tc.url, tc.id); got != tc.want {
 			t.Errorf("sameConversationURL(%q, %q) = %v, want %v", tc.url, tc.id, got, tc.want)
 		}
+	}
+}
+
+func TestOpenMachineRemembersLastUsed(t *testing.T) {
+	a, repo := testAppWithRepo(t)
+	first, _ := repo.Add(profiles.Machine{Label: "甲机", BaseURL: "https://a.example.com"})
+	second, _ := repo.Add(profiles.Machine{Label: "乙机", BaseURL: "https://b.example.com"})
+	if err := repo.SetDefaultID(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := repo.StartupID(); got != first.ID {
+		t.Fatalf("startup before any open = %q, want default %q", got, first.ID)
+	}
+	// Opening (switching to) a device records it; the next launch picks it
+	// over the default device.
+	a.openMachineTarget(second.ID, "")
+	if got := repo.LastUsedID(); got != second.ID {
+		t.Fatalf("lastUsed after open = %q, want %q", got, second.ID)
+	}
+	if got := repo.StartupID(); got != second.ID {
+		t.Fatalf("startup after open = %q, want %q", got, second.ID)
+	}
+	// A notification deep link into a conversation counts as opening too.
+	a.openMachineTarget(first.ID, "conv-1")
+	if got := repo.LastUsedID(); got != first.ID {
+		t.Fatalf("lastUsed after deep link = %q, want %q", got, first.ID)
+	}
+	// Unknown devices and empty ids leave the record alone.
+	a.openMachineTarget("missing-id", "")
+	a.rememberLastUsedMachine("")
+	if got := repo.LastUsedID(); got != first.ID || repo.StartupID() != first.ID {
+		t.Fatalf("lastUsed after ignored opens = %q (startup %q), want %q", repo.LastUsedID(), repo.StartupID(), first.ID)
+	}
+}
+
+func TestPageCheckDue(t *testing.T) {
+	const gap = int64(30_000)
+	cases := []struct {
+		name string
+		last int64
+		now  int64
+		gap  int64
+		want bool
+	}{
+		{"no previous check", 0, 1_000, gap, true},
+		{"negative last", -5, 1_000, gap, true},
+		{"clock moved backwards", 2_000, 1_000, gap, true},
+		{"just under the gap", 1_000, 1_000 + gap - 1, gap, false},
+		{"exactly the gap", 1_000, 1_000 + gap, gap, true},
+		{"long after a snapshot restore", 1_000, 1_000 + 6*3600*1000, gap, true},
+		{"zero gap", 1_000, 1_000, 0, true},
+		{"negative gap", 1_000, 1_000, -1, true},
+	}
+	for _, tc := range cases {
+		if got := pageCheckDue(tc.last, tc.now, tc.gap); got != tc.want {
+			t.Errorf("%s: pageCheckDue(%d,%d,%d) = %v, want %v", tc.name, tc.last, tc.now, tc.gap, got, tc.want)
+		}
+	}
+}
+
+func TestPageRefreshGateThrottle(t *testing.T) {
+	const (
+		resume = int64(30_000)
+		idle   = int64(300_000)
+	)
+	var g pageRefreshGate
+	now := int64(1_000_000)
+	if !g.take(now, resume) {
+		t.Fatal("first take should be due")
+	}
+	if g.take(now+resume-1, resume) {
+		t.Fatal("take inside the resume gap should be throttled")
+	}
+	// The longer idle gap throttles the watcher tick as well.
+	if g.take(now+idle-1, idle) {
+		t.Fatal("take inside the idle gap should be throttled")
+	}
+	if !g.take(now+idle, idle) {
+		t.Fatal("take after the idle gap should be due")
+	}
+	// A fresh page load resets the throttle window.
+	g.mark(now + idle + 100_000)
+	if g.take(now+idle+100_001, resume) {
+		t.Fatal("take right after mark should be throttled")
+	}
+	if !g.take(now+idle+100_000+resume, resume) {
+		t.Fatal("take after the resume gap since mark should be due")
+	}
+	// A wall-clock jump (snapshot restore) makes the check due at once.
+	if !g.take(now+idle+100_000+resume+6*3600*1000, idle) {
+		t.Fatal("take after a wall-clock jump should be due")
+	}
+	// A clock set back is due too, instead of stalling until the old time.
+	if !g.take(now, resume) {
+		t.Fatal("take after the clock moved backwards should be due")
+	}
+}
+
+func TestPageFreshnessStale(t *testing.T) {
+	for _, tc := range []struct {
+		v    any
+		want bool
+	}{
+		{"stale", true},
+		{"fresh", false},
+		{"busy:draft", false},
+		{"busy:voice", false},
+		{"error:http", false},
+		{"", false},
+		{nil, false},
+		{42, false},
+		{map[string]any{"state": "stale"}, false},
+	} {
+		if got := pageFreshnessStale(tc.v); got != tc.want {
+			t.Errorf("pageFreshnessStale(%#v) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+}
+
+func TestSafeAreaOverrideScript(t *testing.T) {
+	script := safeAreaOverrideScript()
+	for _, want := range []string{
+		`id="mygo-safe-override"`,
+		`link[href*="execution.css"]`,
+		`/[?&]v=([^&#]*)/`,
+		`fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"})`,
+		`env\(\s*safe-area-inset-`,
+		`.cx-composer{background:var(--bg)!important`,
+		`window.addEventListener("load",apply,{once:true})`,
+		`.catch(function(){})`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("override script missing %q", want)
+		}
+	}
+	if strings.Contains(script, "force-cache") {
+		t.Error("override script must not force-cache execution.css")
+	}
+	if strings.Contains(script, "`") {
+		t.Error("override script must not contain backticks")
+	}
+}
+
+func TestPageFreshnessProbeScript(t *testing.T) {
+	script := pageFreshnessProbeScript()
+	for _, want := range []string{
+		"(async () => {",
+		"execution-ui.js", "execution.css",
+		"fetch(location.origin + '/'", "cache: 'no-store'",
+		"composerInput", "composerFullscreenInput",
+		"composerAttachments", "composerFullscreenAttachments",
+		"voiceCallPanel", "voiceInputPanel",
+		"composerStop", "cxOverlayDepth", "dataset.drawer", "dataset.booting",
+		"return 'stale'", "return 'fresh'",
+		"busy:", "error:",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("probe script missing %q", want)
+		}
+	}
+	if strings.Contains(script, "`") {
+		t.Error("probe script must not contain backticks")
+	}
+	if !strings.HasSuffix(strings.TrimSpace(script), "})()") {
+		t.Error("probe script should be one async IIFE expression")
+	}
+}
+
+func TestSchedulePageRefreshGuards(t *testing.T) {
+	a, _ := testAppWithRepo(t)
+	// No open page: nothing is checked and the gate stays unmarked.
+	a.schedulePageRefresh(pageRefreshResumeGap)
+	if got := a.pageRefresh.lastMs; got != 0 {
+		t.Fatalf("gate marked without a page: %d", got)
+	}
+	a.machineView = &machinePage{id: "x"}
+	// Suspended (in the background): the check is skipped.
+	a.suspended.Store(true)
+	a.schedulePageRefresh(pageRefreshResumeGap)
+	if got := a.pageRefresh.lastMs; got != 0 {
+		t.Fatalf("gate marked while suspended: %d", got)
+	}
+	// A page without a live WebView (headless tests) is skipped safely.
+	a.suspended.Store(false)
+	a.schedulePageRefresh(pageRefreshResumeGap)
+	if got := a.pageRefresh.lastMs; got != 0 {
+		t.Fatalf("gate marked without a webview: %d", got)
 	}
 }

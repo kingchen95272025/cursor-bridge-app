@@ -9,9 +9,9 @@ import (
 	"sync"
 )
 
-// NotifyKind identifies one kind of system notification. The four kinds are
-// the switches of the settings page, the feed's pending / event categories
-// and the <kind> part of a notification id.
+// NotifyKind identifies one kind of system notification. Each kind is a
+// switch of the settings page, a feed pending / event category and the <kind>
+// part of a notification id.
 type NotifyKind string
 
 const (
@@ -19,42 +19,63 @@ const (
 	NotifyFailed   NotifyKind = "failed"
 	NotifyApproval NotifyKind = "approval"
 	NotifyQuestion NotifyKind = "question"
+	// Bot mode notifications (Bot automation done / failed, Bot conversation
+	// waiting for an answer / a tool approval). The bridge labels Bot items in
+	// the feed and filters them while Bot mode is off.
+	NotifyBotDone     NotifyKind = "bot_done"
+	NotifyBotFailed   NotifyKind = "bot_failed"
+	NotifyBotAsk      NotifyKind = "bot_ask"
+	NotifyBotApproval NotifyKind = "bot_approval"
 	// NotifyLive is the live activity notification (live.go). It is not one
-	// of the four switchable event kinds: validNotifyKind excludes it and it
+	// of the switchable event kinds: validNotifyKind excludes it and it
 	// has its own switch (NotifyPrefs.Live), but it shares the notification
 	// id shape and the click path.
 	NotifyLive NotifyKind = "live"
 )
 
-// notifyKinds is the settings page order and the test-notification order.
-var notifyKinds = []NotifyKind{NotifyDone, NotifyFailed, NotifyApproval, NotifyQuestion}
+// notifyKinds is the settings page order and the test-notification order: the
+// four ordinary kinds followed by the four Bot kinds.
+var notifyKinds = []NotifyKind{
+	NotifyDone, NotifyFailed, NotifyApproval, NotifyQuestion,
+	NotifyBotDone, NotifyBotFailed, NotifyBotAsk, NotifyBotApproval,
+}
 
 func validNotifyKind(kind NotifyKind) bool {
 	switch kind {
-	case NotifyDone, NotifyFailed, NotifyApproval, NotifyQuestion:
+	case NotifyDone, NotifyFailed, NotifyApproval, NotifyQuestion,
+		NotifyBotDone, NotifyBotFailed, NotifyBotAsk, NotifyBotApproval:
 		return true
 	}
 	return false
 }
 
 // NotifyPrefs is the global switch of each notification kind (one set shared
-// by every machine, as the settings page presents it). Live is the live
+// by every machine, as the settings page presents it). The Bot kinds default
+// on like the ordinary kinds; a notifications.json saved before Bot mode has
+// no keys for them and falls back to these defaults. Live is the live
 // activity notification switch (实况通知): an ongoing, silently updating
-// notification shown while a task runs; it is separate from the four event
-// kinds. KeepAlive is the background keep-alive switch: when on, the Android
-// foreground service keeps polling in the background; when off the app only
-// polls in the foreground and catches up on resume.
+// notification shown while a task runs; it is separate from the switchable
+// event kinds. KeepAlive is the background keep-alive switch: when on, the
+// Android foreground service keeps polling in the background; when off the
+// app only polls in the foreground and catches up on resume.
 type NotifyPrefs struct {
-	Done      bool `json:"done"`
-	Failed    bool `json:"failed"`
-	Approval  bool `json:"approval"`
-	Question  bool `json:"question"`
-	Live      bool `json:"live"`
-	KeepAlive bool `json:"keepAlive"`
+	Done        bool `json:"done"`
+	Failed      bool `json:"failed"`
+	Approval    bool `json:"approval"`
+	Question    bool `json:"question"`
+	BotDone     bool `json:"botDone"`
+	BotFailed   bool `json:"botFailed"`
+	BotAsk      bool `json:"botAsk"`
+	BotApproval bool `json:"botApproval"`
+	Live        bool `json:"live"`
+	KeepAlive   bool `json:"keepAlive"`
 }
 
 func defaultNotifyPrefs() NotifyPrefs {
-	return NotifyPrefs{Done: true, Failed: true, Approval: true, Question: true}
+	return NotifyPrefs{
+		Done: true, Failed: true, Approval: true, Question: true,
+		BotDone: true, BotFailed: true, BotAsk: true, BotApproval: true,
+	}
 }
 
 // enabled reports whether notifications of kind are switched on.
@@ -68,13 +89,22 @@ func (p NotifyPrefs) enabled(kind NotifyKind) bool {
 		return p.Approval
 	case NotifyQuestion:
 		return p.Question
+	case NotifyBotDone:
+		return p.BotDone
+	case NotifyBotFailed:
+		return p.BotFailed
+	case NotifyBotAsk:
+		return p.BotAsk
+	case NotifyBotApproval:
+		return p.BotApproval
 	}
 	return false
 }
 
-// anyEnabled reports whether at least one of the four event kinds is on.
+// anyEnabled reports whether at least one switchable event kind is on.
 func (p NotifyPrefs) anyEnabled() bool {
-	return p.Done || p.Failed || p.Approval || p.Question
+	return p.Done || p.Failed || p.Approval || p.Question ||
+		p.BotDone || p.BotFailed || p.BotAsk || p.BotApproval
 }
 
 // pollWanted reports whether anything the poller fetches is switched on: a
@@ -85,32 +115,38 @@ func (p NotifyPrefs) pollWanted() bool {
 
 // set updates one kind; it reports whether the value changed.
 func (p *NotifyPrefs) set(kind NotifyKind, on bool) bool {
+	var field *bool
 	switch kind {
 	case NotifyDone:
-		old := p.Done
-		p.Done = on
-		return old != on
+		field = &p.Done
 	case NotifyFailed:
-		old := p.Failed
-		p.Failed = on
-		return old != on
+		field = &p.Failed
 	case NotifyApproval:
-		old := p.Approval
-		p.Approval = on
-		return old != on
+		field = &p.Approval
 	case NotifyQuestion:
-		old := p.Question
-		p.Question = on
-		return old != on
+		field = &p.Question
+	case NotifyBotDone:
+		field = &p.BotDone
+	case NotifyBotFailed:
+		field = &p.BotFailed
+	case NotifyBotAsk:
+		field = &p.BotAsk
+	case NotifyBotApproval:
+		field = &p.BotApproval
+	default:
+		return false
 	}
-	return false
+	old := *field
+	*field = on
+	return old != on
 }
 
 const notifyPrefsFile = "notifications.json"
 
 // notifyPrefsFilePayload is what the JSON file holds. Types is a map so a
 // partial or older file cannot turn the missing kinds off. Live and KeepAlive
-// default to false when an older file does not have them.
+// default to false when an older file does not have them; a file written
+// before Bot mode has no Bot keys, which load() fills from the defaults (on).
 type notifyPrefsFilePayload struct {
 	Version   int             `json:"version"`
 	Types     map[string]bool `json:"types"`
@@ -223,11 +259,17 @@ func (s *notifyPrefsStore) saveLocked() error {
 	}
 	payload := notifyPrefsFilePayload{
 		Version: 1,
+		// Every kind must be written back: a missing key loads as the default
+		// (on), so a kind turned off would come back on after a restart.
 		Types: map[string]bool{
-			string(NotifyDone):     s.prefs.Done,
-			string(NotifyFailed):   s.prefs.Failed,
-			string(NotifyApproval): s.prefs.Approval,
-			string(NotifyQuestion): s.prefs.Question,
+			string(NotifyDone):        s.prefs.Done,
+			string(NotifyFailed):      s.prefs.Failed,
+			string(NotifyApproval):    s.prefs.Approval,
+			string(NotifyQuestion):    s.prefs.Question,
+			string(NotifyBotDone):     s.prefs.BotDone,
+			string(NotifyBotFailed):   s.prefs.BotFailed,
+			string(NotifyBotAsk):      s.prefs.BotAsk,
+			string(NotifyBotApproval): s.prefs.BotApproval,
 		},
 		KeepAlive: s.prefs.KeepAlive,
 		Live:      s.prefs.Live,

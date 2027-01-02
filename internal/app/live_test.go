@@ -341,8 +341,8 @@ func TestNotifyPollWantedAndInterval(t *testing.T) {
 	store := newNotifyPrefsStore(t.TempDir())
 	a := New()
 	a.notifyPrefs = store
-	// The four kinds default on; turning them all off leaves polling off until
-	// the live switch is on.
+	// The notification kinds default on; turning them all off leaves polling
+	// off until the live switch is on.
 	for _, kind := range notifyKinds {
 		if _, err := store.set(kind, false); err != nil {
 			t.Fatal(err)

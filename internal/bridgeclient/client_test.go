@@ -209,10 +209,12 @@ func (f *fakeExec) handle(w http.ResponseWriter, r *http.Request) {
 				"interactionId": "turn-1:q-1", "kind": "exec_approval", "conversationId": "c1",
 				"conversationTitle": "修复登录", "projectName": "demo/proj", "subagent": true,
 				"operation": "shell", "command": "npm run build",
+				"botId": "b1", "botName": "issue 值班",
 			}},
 			"events": []map[string]any{{
 				"id": "run-1:completed", "type": "done", "runId": "run-1", "conversationId": "c1",
 				"title": "修复登录", "projectName": "demo/proj", "at": 1789999990000,
+				"botId": "b1", "botName": "issue 值班",
 			}},
 			"active": []map[string]any{{
 				"conversationId": "c1", "conversationTitle": "修复登录", "projectName": "demo/proj",
@@ -296,8 +298,14 @@ func TestNotificationsFeed(t *testing.T) {
 	if p.Kind != "exec_approval" || p.ConversationID != "c1" || p.ConversationTitle != "修复登录" || p.ProjectName != "demo/proj" || !p.Subagent || p.Operation != "shell" || p.Command != "npm run build" {
 		t.Fatalf("pending item = %+v", p)
 	}
+	if p.BotID != "b1" || p.BotName != "issue 值班" {
+		t.Fatalf("pending bot fields = %+v", p)
+	}
 	if len(feed.Events) != 1 || feed.Events[0].ID != "run-1:completed" || feed.Events[0].Type != "done" || feed.Events[0].RunID != "run-1" || feed.Events[0].At != 1789999990000 {
 		t.Fatalf("events = %+v", feed.Events)
+	}
+	if feed.Events[0].BotID != "b1" || feed.Events[0].BotName != "issue 值班" || feed.Events[0].AutomationName != "" {
+		t.Fatalf("event bot fields = %+v", feed.Events[0])
 	}
 	if !feed.ActiveSupported || len(feed.Active) != 1 {
 		t.Fatalf("active = %+v supported=%v", feed.Active, feed.ActiveSupported)
@@ -345,6 +353,61 @@ func TestNotifyFeedActiveFieldPresence(t *testing.T) {
 	}
 	if !full.ActiveSupported || len(full.Active) != 1 || full.Active[0].State != "model" || full.Active[0].Model != "Opus" || full.Active[0].StartedAt != 7 {
 		t.Fatalf("full = %+v", full)
+	}
+}
+
+// Bot mode extends the feed with optional Bot fields and bot_done / bot_failed
+// event types (a synthesized Bot event carries an id like botrun:<runId>). An
+// older bridge omits them and must still decode cleanly.
+func TestNotifyFeedBotFields(t *testing.T) {
+	var feed NotifyFeed
+	if err := json.Unmarshal([]byte(`{
+		"ok": true, "now": 1790000000000, "cursor": "1789999998500",
+		"pending": [
+			{"interactionId": "i-bot", "kind": "ask_question", "conversationId": "c-bot", "conversationTitle": "Home Chat", "question": "要使用哪种方案？", "questionCount": 2, "botId": "b1", "botName": "issue 值班"}
+		],
+		"events": [
+			{"id": "botrun:r-1", "type": "bot_done", "runId": "r-1", "conversationId": "c-bot", "title": "Home Chat", "at": 100, "botId": "b1", "botName": "issue 值班", "automationName": "Issue 巡检"},
+			{"id": "run-2:failed", "type": "bot_failed", "runId": "r-2", "conversationId": "c-bot", "title": "Home Chat", "at": 200, "failure": "gateway: HTTP 401", "botId": "b1", "botName": "issue 值班", "automationName": "Issue 巡检"},
+			{"id": "run-3:completed", "type": "done", "runId": "run-3", "conversationId": "c-bot", "title": "Home Chat", "at": 300, "botId": "b1", "botName": "issue 值班"}
+		],
+		"active": []
+	}`), &feed); err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Pending) != 1 {
+		t.Fatalf("bot pending = %+v", feed.Pending)
+	}
+	if p := feed.Pending[0]; p.BotID != "b1" || p.BotName != "issue 值班" || p.Question != "要使用哪种方案？" || p.QuestionCount != 2 || p.ConversationTitle != "Home Chat" {
+		t.Fatalf("bot pending item = %+v", p)
+	}
+	if len(feed.Events) != 3 {
+		t.Fatalf("bot events = %+v", feed.Events)
+	}
+	if done := feed.Events[0]; done.ID != "botrun:r-1" || done.Type != "bot_done" || done.RunID != "r-1" || done.ConversationID != "c-bot" || done.BotID != "b1" || done.BotName != "issue 值班" || done.AutomationName != "Issue 巡检" {
+		t.Fatalf("bot done event = %+v", done)
+	}
+	if failed := feed.Events[1]; failed.Type != "bot_failed" || failed.RunID != "r-2" || failed.Failure != "gateway: HTTP 401" || failed.BotID != "b1" || failed.BotName != "issue 值班" || failed.AutomationName != "Issue 巡检" {
+		t.Fatalf("bot failed event = %+v", failed)
+	}
+	if manual := feed.Events[2]; manual.Type != "done" || manual.BotID != "b1" || manual.BotName != "issue 值班" || manual.AutomationName != "" {
+		t.Fatalf("manual bot event = %+v", manual)
+	}
+
+	// An older bridge without Bot fields decodes to the zero values.
+	var older NotifyFeed
+	if err := json.Unmarshal([]byte(`{
+		"ok": true,
+		"pending": [{"interactionId": "i-1", "kind": "exec_approval", "conversationId": "c1"}],
+		"events": [{"id": "run-1:completed", "type": "done", "runId": "run-1", "conversationId": "c1"}]
+	}`), &older); err != nil {
+		t.Fatal(err)
+	}
+	if older.Pending[0].BotID != "" || older.Pending[0].BotName != "" {
+		t.Fatalf("older pending = %+v", older.Pending[0])
+	}
+	if older.Events[0].BotID != "" || older.Events[0].BotName != "" || older.Events[0].AutomationName != "" {
+		t.Fatalf("older event = %+v", older.Events[0])
 	}
 }
 

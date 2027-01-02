@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
@@ -621,6 +622,46 @@ func (a *App) settingsView(c *ui.Context) {
 					value:    prefs.Question,
 					onChange: func(on bool) { a.setNotifyPref(NotifyQuestion, on) },
 				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotDone",
+					icon:     iconDone,
+					tint:     t.Success,
+					title:    "Bot 自动任务完成",
+					subtitle: "仅 Bot 模式开启时会出现",
+					value:    prefs.BotDone,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotDone, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotFailed",
+					icon:     iconAlert,
+					tint:     t.Danger,
+					title:    "Bot 自动任务失败",
+					subtitle: "Bot 自动唤醒运行失败或超时时提醒",
+					value:    prefs.BotFailed,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotFailed, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotAsk",
+					icon:     iconQuestion,
+					tint:     t.Accent,
+					title:    "Bot 等待你的回答",
+					subtitle: "Bot 会话向你提问时提醒",
+					value:    prefs.BotAsk,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotAsk, on) },
+				})
+				settingsDivider(c)
+				a.settingsToggleRow(c, settingsToggleOptions{
+					key:      "notifyBotApproval",
+					icon:     iconShield,
+					tint:     t.Warning,
+					title:    "Bot 等待工具授权",
+					subtitle: "Bot 会话等待你批准操作时提醒",
+					value:    prefs.BotApproval,
+					onChange: func(on bool) { a.setNotifyPref(NotifyBotApproval, on) },
+				})
 				if a.liveNotifySupported() {
 					settingsDivider(c)
 					liveSub := "任务运行中在通知栏/锁屏实时显示进度；部分 Android 16 / ColorOS 16 机型可显示状态栏胶囊"
@@ -839,7 +880,12 @@ type settingsToggleOptions struct {
 // settingsToggleRow is one notification-type switch inside a settings card:
 // the same icon badge + title + subtitle as settingsRow, with a switch as the
 // trailing control instead of a chevron. The switch works on a local copy and
-// reports the new value through onChange.
+// reports the new value through onChange. The whole row is tappable too: a
+// tap on the title or icon flips the switch, while a tap on the switch itself
+// is handled by the switch alone (the innermost hit target), so the two never
+// toggle twice. The row carries the checked state because a button's children
+// are presentational to assistive technology: the switch inside is not read
+// on its own.
 func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 	t := c.Theme()
 	label := o.title
@@ -852,7 +898,7 @@ func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 	}
 	v := o.value
 	row := ui.Row(ctx).FillWidth().Padding(12, 14).AlignItems(ui.Center).Gap(12).
-		Role(ui.RoleButton).Label(label)
+		Role(ui.RoleButton).Label(label).Checked(v)
 	row.Children(func() {
 		if o.icon != nil {
 			ui.Box(c).Size(34, 34).Radius(10).Background(o.tint.Alpha(0.12)).
@@ -870,10 +916,17 @@ func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 			o.onChange(v)
 		}
 	})
+	mobile.Ink(row)
+	// Clicked is read every frame so the row stays a click target; a tap on
+	// the switch leaves v already flipped by the switch and row.Clicked false.
+	if row.Clicked() && o.onChange != nil {
+		o.onChange(!v)
+	}
 }
 
 // settingsUpdateCard is the update section: check GitHub Releases for a newer
-// version, download its APK and open the system installer.
+// version, download its APK and open the system installer, plus the entry to
+// the paged release history.
 func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 	t := c.Theme()
 	subtitle := fmt.Sprintf("当前版本 v%s · 数据源 GitHub Releases", mygo.App.Version())
@@ -911,8 +964,34 @@ func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 		settingsDivider(c)
 		ui.Column(c).Padding(12, 14).Gap(8).Children(func() {
 			ui.Textf(c, "发现新版本 %s", st.latest.TagName).FontSize(15).FontWeight(600)
-			if notes := releaseNotes(st.latest.Body); notes != "" {
-				ui.Text(c, notes).FontSize(12.5).TextColor(t.TextMuted)
+			body := strings.TrimSpace(st.latest.Body)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "更新说明").FontSize(13).FontWeight(600).Grow(1).Basis(0)
+				full := ui.Row(c.Key("updateNotesFullscreen")).Padding(4, 10).Radius(10).
+					Role(ui.RoleButton).Label("全屏")
+				full.Children(func() {
+					ui.Text(c, "全屏").FontSize(13).FontWeight(600).TextColor(t.Accent)
+				})
+				if full.Clicked() {
+					a.openReleaseReader(*st.latest, nil)
+				}
+			})
+			if body == "" {
+				ui.Text(c, "该版本没有更新说明").FontSize(12.5).TextColor(t.TextMuted)
+			} else {
+				// The complete notes in a height-limited scroll box: long
+				// bodies scroll instead of being cut to a summary. A new
+				// release starts at the top again.
+				if a.updateNotesTag != st.latest.TagName {
+					a.updateNotesTag = st.latest.TagName
+					a.updateNotesScroll.X, a.updateNotesScroll.Y = 0, 0
+				}
+				notes := ui.Scroll(c).FillWidth().MaxHeight(200).TrackScroll(&a.updateNotesScroll)
+				notes.Children(func() {
+					ui.Column(c).FillWidth().Children(func() {
+						markdown.View(c, body, nil)
+					})
+				})
 			}
 			label := "下载并安装 " + st.latest.TagName
 			disabled := false
@@ -941,6 +1020,15 @@ func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 			}
 		})
 	}
+	settingsDivider(c)
+	a.settingsRow(c, settingsRowOptions{
+		key:      "releaseHistory",
+		icon:     iconHistory,
+		tint:     t.Accent,
+		title:    "查看历史更新记录",
+		subtitle: "按版本查看历次发布说明，支持全屏阅读",
+		onClick:  func() { a.openReleaseHistory() },
+	})
 }
 
 // settingsAboutCard holds the project links (GitHub repository and releases)

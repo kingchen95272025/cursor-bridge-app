@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -53,11 +54,17 @@ func (a *App) openMachineTarget(id, conversationID string) {
 	home := a.home
 	prev := a.machineView
 	a.mu.Unlock()
-	if repo == nil || home == nil {
+	if repo == nil {
 		return
 	}
 	m, ok := repo.Get(id)
 	if !ok {
+		return
+	}
+	// Remember the device the user opened last so the next launch returns to
+	// it (Repo.StartupID); a notification deep link counts as opening it.
+	a.rememberLastUsedMachine(id)
+	if home == nil {
 		return
 	}
 	target := bridgeclient.PageURLWithConversation(m.BaseURL, conversationID)
@@ -71,6 +78,9 @@ func (a *App) openMachineTarget(id, conversationID string) {
 		}
 		if err := prev.web.Page().LoadURL(target); err != nil {
 			a.flash("打开页面失败：" + err.Error())
+		} else {
+			// The page navigated in place; the freshness check starts over.
+			a.pageRefresh.mark(time.Now().UnixMilli())
 		}
 		return
 	}
@@ -119,6 +129,10 @@ func (a *App) openMachineTarget(id, conversationID string) {
 		a.flash("打开页面失败：" + err.Error())
 		return
 	}
+	// The document was just loaded from the server (the page's index HTML is
+	// served no-store and its assets carry a version stamp), so it starts
+	// fresh: restart the freshness-check throttle from now.
+	a.pageRefresh.mark(time.Now().UnixMilli())
 	// Paint the window/bars with the page's background color, and keep
 	// following it while the page is open (the page can switch its own light
 	// / dark theme without reloading).
@@ -266,8 +280,15 @@ func validCookieToken(v string) bool {
 // background, keep the dock's bottom inset equal to its top inset, and give
 // the input card large bottom corners so they nest inside the phone's
 // rounded display corners.
+//
+// The stylesheet is fetched from the same versioned URL the page itself links
+// (the bridge's index HTML stamps its /execution.css link with ?v=<stamp>) and
+// with cache:"no-store": a bare /execution.css fetch with force-cache could be
+// answered from an older cached copy, letting stale rules override the newly
+// deployed stylesheet. Without a stamped link it falls back to a timestamp
+// query so the request still bypasses caches.
 func safeAreaOverrideScript() string {
-	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px")+extra;var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}fetch("/execution.css",{cache:"force-cache"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
+	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px")+extra;var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(document.getElementById("mygo-safe-override"))return;if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}var q="";try{var link=document.querySelector('link[href*="execution.css"]');var m=link?/[?&]v=([^&#]*)/.exec(link.getAttribute("href")||""):null;if(m&&m[1])q="v="+m[1]+"&";}catch(e){}fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
 }
 
 // shellDeviceListScript returns the document-start script that exposes
@@ -463,7 +484,10 @@ func (a *App) syncPageBackground(mp *machinePage) {
 
 // watchPageBackground follows the page's background while it stays open: the
 // page can switch its own light/dark theme (for example from its display
-// settings) without navigating.
+// settings) without navigating. Its tick also re-checks the page's front-end
+// assets now and then (see schedulePageRefresh), which covers an app that
+// stayed in the foreground across a bridge deployment and a snapshot restore
+// that delivered no lifecycle event at all.
 func (a *App) watchPageBackground(mp *machinePage) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -478,6 +502,7 @@ func (a *App) watchPageBackground(mp *machinePage) {
 			return
 		}
 		a.syncPageBackground(mp)
+		a.schedulePageRefresh(pageRefreshIdleGap)
 	}
 }
 
@@ -493,4 +518,212 @@ func clearWebViewCookie(baseURL string) {
 		Domain: host,
 		Path:   "/",
 	})
+}
+
+// rememberLastUsedMachine persists the device just opened so the next launch
+// returns to it (Repo.StartupID). Best effort: a failed write keeps the
+// previous record.
+func (a *App) rememberLastUsedMachine(id string) {
+	if id == "" {
+		return
+	}
+	a.mu.Lock()
+	repo := a.repo
+	a.mu.Unlock()
+	if repo == nil {
+		return
+	}
+	_ = repo.SetLastUsedID(id)
+}
+
+// ---------- page freshness on resume / snapshot restore ----------
+
+const (
+	// pageRefreshResumeGap is how long the wall clock must have moved on
+	// since the last check before returning to the app checks the open device
+	// page for newer front-end assets.
+	pageRefreshResumeGap = 30 * time.Second
+	// pageRefreshIdleGap is how often the page watcher re-checks the open
+	// device page while it stays in the foreground (for example across a
+	// bridge deployment that happened while the app was open).
+	pageRefreshIdleGap = 5 * time.Minute
+	// pageRefreshTimeout bounds the in-page freshness probe (the HTML fetch
+	// included).
+	pageRefreshTimeout = 8 * time.Second
+)
+
+// pageRefreshGate throttles the page freshness check. It compares the wall
+// clock (Unix milliseconds) instead of a monotonic elapsed time: after an
+// emulator snapshot restore the wall clock jumps forward while a monotonic
+// clock may not, and that jump is exactly when a stale page has to be
+// noticed.
+type pageRefreshGate struct {
+	mu     sync.Mutex
+	lastMs int64
+}
+
+// pageCheckDue reports whether a check is due at nowMs for a minimum
+// wall-clock gap of gapMs: a missing last time (first use), a clock that
+// moved backwards, or the gap elapsed.
+func pageCheckDue(lastMs, nowMs, gapMs int64) bool {
+	if lastMs <= 0 || nowMs < lastMs || gapMs <= 0 {
+		return true
+	}
+	return nowMs-lastMs >= gapMs
+}
+
+// take reports whether a check is due at nowMs for a minimum wall-clock gap
+// of gapMs and, when it is, marks nowMs as the last check.
+func (g *pageRefreshGate) take(nowMs, gapMs int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !pageCheckDue(g.lastMs, nowMs, gapMs) {
+		return false
+	}
+	g.lastMs = nowMs
+	return true
+}
+
+// mark records nowMs as the moment the open page was loaded or reloaded
+// fresh, resetting the throttle.
+func (g *pageRefreshGate) mark(nowMs int64) {
+	g.mu.Lock()
+	g.lastMs = nowMs
+	g.mu.Unlock()
+}
+
+// schedulePageRefresh checks the open device page for newer front-end assets
+// in the background when the gate allows it. It is called when the app
+// resumes (mygo.Power.OnResume), when the app becomes active again (an
+// Activity resumed without a background transition, as after a snapshot
+// restore saved with the app on screen, may deliver no resume at all), and
+// from the page watcher's tick; those callers pass pageRefreshResumeGap or
+// pageRefreshIdleGap. It is a no-op without an open device page or while the
+// app is suspended.
+//
+// The check never reloads blindly: refreshStaleMachinePage runs an in-page
+// probe that reloads only when the server serves newer assets and the page
+// has no user state in progress. A freshly opened page is loaded from the
+// server anyway (index HTML no-store, assets version-stamped), so a cold
+// start needs no extra reload; openMachineTarget marks the gate instead.
+func (a *App) schedulePageRefresh(gap time.Duration) {
+	if a.suspended.Load() {
+		return
+	}
+	a.mu.Lock()
+	mp := a.machineView
+	a.mu.Unlock()
+	if mp == nil || mp.web == nil || mp.web.IsDestroyed() {
+		return
+	}
+	if !a.pageRefresh.take(time.Now().UnixMilli(), gap.Milliseconds()) {
+		return
+	}
+	go a.refreshStaleMachinePage(mp)
+}
+
+// refreshStaleMachinePage runs the in-page freshness probe and reloads the
+// page when the server serves newer front-end assets than the loaded document
+// and the page has no user state in progress. The probe (see
+// pageFreshnessProbeScript) decides what "busy" means and only the "stale"
+// verdict reloads; every other verdict leaves the page alone until the next
+// due check.
+func (a *App) refreshStaleMachinePage(mp *machinePage) {
+	if mp == nil || mp.web == nil || mp.web.IsDestroyed() {
+		return
+	}
+	pg := mp.web.Page()
+	ctx, cancel := context.WithTimeout(context.Background(), pageRefreshTimeout)
+	defer cancel()
+	v, err := pg.EvalContext(ctx, pageFreshnessProbeScript())
+	if err != nil || !pageFreshnessStale(v) {
+		return
+	}
+	// The user may have left the page or switched devices while the probe
+	// ran: only reload the page still on screen.
+	a.mu.Lock()
+	cur := a.machineView
+	a.mu.Unlock()
+	if cur != mp || mp.web == nil || mp.web.IsDestroyed() {
+		return
+	}
+	pg.Reload()
+	a.pageRefresh.mark(time.Now().UnixMilli())
+}
+
+// pageFreshnessStale reports whether the in-page probe asks for a reload.
+// Only the exact "stale" verdict does; "fresh", "busy:…" and "error:…"
+// leave the page alone.
+func pageFreshnessStale(v any) bool {
+	s, ok := v.(string)
+	return ok && s == "stale"
+}
+
+// pageFreshnessProbeScript returns the in-page expression that decides
+// whether the loaded document runs older front-end assets than the server
+// serves now. It returns one short verdict string:
+//
+//	"stale"          the server's execution-ui.js / execution.css URLs differ
+//	                 from the ones the loaded document uses
+//	"fresh"          the loaded assets match what the server serves
+//	"busy:<reason>"  a reload would lose user state: composer draft, focused
+//	                 text field, pending attachments, voice input or call, a
+//	                 running task, an open overlay or sidebar drawer, a page
+//	                 still booting or loading, or a page shell it does not
+//	                 know
+//	"error:<reason>" the check could not decide (network failure, unexpected
+//	                 markup)
+//
+// Only "stale" reloads. The page shell is the bridge execution page (another
+// repository): its asset links carry a ?v=<version-size-mtime> stamp and its
+// index HTML is served with Cache-Control: no-store, so comparing the
+// path+query of the loaded script/link against a no-store fetch of "/" tells
+// whether the loaded page is older than a deployment. An old page without a
+// stamp differs from the stamped URL too, so it is refreshed as well. The
+// fetch runs inside the page so it shares the page's origin, cookies and the
+// host's allowed-Host rules.
+func pageFreshnessProbeScript() string {
+	return `(async () => {
+  try {
+    const app = document.getElementById('app');
+    if (!app) return 'busy:unknown';
+    if (app.dataset && app.dataset.booting) return 'busy:booting';
+    if (document.readyState !== 'complete') return 'busy:loading';
+    if (app.dataset && app.dataset.drawer === 'shown') return 'busy:drawer';
+    const draft = (id) => { const el = document.getElementById(id); return Boolean(el && String(el.value || '').trim()); };
+    if (draft('composerInput') || draft('composerFullscreenInput')) return 'busy:draft';
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
+        && active.id !== 'composerInput' && active.id !== 'composerFullscreenInput') return 'busy:editing';
+    const attachments = (id) => { const el = document.getElementById(id); return Boolean(el && !el.hidden && el.childElementCount > 0); };
+    if (attachments('composerAttachments') || attachments('composerFullscreenAttachments')) return 'busy:attachments';
+    const shown = (id) => { const el = document.getElementById(id); return Boolean(el && !el.hidden); };
+    if (shown('voiceCallPanel') || shown('voiceInputPanel')) return 'busy:voice';
+    if (shown('composerStop')) return 'busy:running';
+    const hs = history.state && typeof history.state === 'object' ? history.state : {};
+    if (Number(hs.cxOverlayDepth || 0) > 0) return 'busy:overlay';
+    const assetURL = (attr) => {
+      if (!attr) return '';
+      try { const u = new URL(attr, location.href); return u.pathname + u.search; } catch (e) { return ''; }
+    };
+    const jsEl = document.querySelector('script[src*="execution-ui.js"]');
+    const cssEl = document.querySelector('link[href*="execution.css"]');
+    const currentJs = assetURL(jsEl ? jsEl.getAttribute('src') : '');
+    const currentCss = assetURL(cssEl ? cssEl.getAttribute('href') : '');
+    if (!currentJs || !currentCss) return 'error:shell';
+    const res = await fetch(location.origin + '/', {cache: 'no-store', credentials: 'same-origin'});
+    if (!res.ok) return 'error:http';
+    const html = await res.text();
+    const latestJs = /(?:src|href)="([^"]*execution-ui\.js[^"]*)"/.exec(html);
+    const latestCss = /(?:src|href)="([^"]*execution\.css[^"]*)"/.exec(html);
+    if (!latestJs || !latestCss) return 'error:markup';
+    const serverJs = assetURL(latestJs[1]);
+    const serverCss = assetURL(latestCss[1]);
+    if (!serverJs || !serverCss) return 'error:markup';
+    if (serverJs !== currentJs || serverCss !== currentCss) return 'stale';
+    return 'fresh';
+  } catch (e) {
+    return 'error:exception';
+  }
+})()`
 }

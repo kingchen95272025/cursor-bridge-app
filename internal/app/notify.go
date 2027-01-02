@@ -16,15 +16,19 @@ import (
 	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
 )
 
-// System notifications for finished tasks and for conversations waiting on
-// the user (tool approval, AskQuestion).
+// System notifications for finished tasks, for conversations waiting on the
+// user (tool approval, AskQuestion) and for Bot mode (Bot automation runs
+// done / failed, Bot conversations waiting for an answer / an approval).
 //
 // The App polls each online machine's notification feed while it is in the
 // foreground (notifyLoop); every poll reconciles the machine's pending
 // interactions and new finished-run events into stable notifications:
-//   - approval / question notifications are aggregated per device + kind +
-//     conversation and disappear once the conversation has nothing pending;
-//   - done / failed notifications are one-shot events deduped by event id;
+//   - approval / question notifications (including the Bot kinds) are
+//     aggregated per device + kind + conversation and disappear once the
+//     conversation has nothing pending;
+//   - done / failed / bot_done / bot_failed notifications are one-shot events
+//     deduped by event id (a Bot event may carry a synthesized botrun:<runId>
+//     id, deduped the same way);
 //   - a tap opens the device's remote-control page straight at the
 //     conversation (?shell=1&conversation=<id>), also on a cold start.
 //
@@ -232,6 +236,34 @@ func notifySessionLabel(title string) string {
 	return "“" + label + "”"
 }
 
+// notifyItemsBotName returns the Bot name of a pending group: the first
+// non-empty BotName among its items (empty for an ordinary conversation).
+func notifyItemsBotName(items []bridgeclient.NotifyPending) string {
+	for _, it := range items {
+		if name := strings.TrimSpace(it.BotName); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// notifySessionTitle prefixes a Bot item's conversation title with the Bot
+// name ("botName · title"); when one side is empty the other is used and when
+// both are empty the result is empty (notifySessionLabel then falls back to
+// the generic “会话”).
+func notifySessionTitle(botName, title string) string {
+	bot := strings.TrimSpace(botName)
+	conv := strings.TrimSpace(title)
+	switch {
+	case bot != "" && conv != "":
+		return bot + " · " + conv
+	case bot != "":
+		return bot
+	default:
+		return conv
+	}
+}
+
 func notifyOperationLabel(op string) string {
 	switch strings.ToLower(strings.TrimSpace(op)) {
 	case "delete":
@@ -287,22 +319,30 @@ func notifyCountSuffix(n int, unit string) string {
 }
 
 // notifyPendingContent is the title and body of an aggregated approval /
-// question notification (device + kind + conversation).
+// question notification (device + kind + conversation). Bot pending groups
+// (bot_ask / bot_approval) use the Bot wording and a "botName · title" session
+// label; the Bot name comes from the items so the signature stays unchanged.
 func notifyPendingContent(deviceName, conversationTitle string, kind NotifyKind, items []bridgeclient.NotifyPending) (title, body string) {
 	device := notifyDeviceLabel(deviceName)
-	session := notifySessionLabel(conversationTitle)
+	session := notifySessionLabel(notifySessionTitle(notifyItemsBotName(items), conversationTitle))
 	var detail, suffix string
 	switch kind {
-	case NotifyApproval:
+	case NotifyApproval, NotifyBotApproval:
 		title = device + " · 等待工具授权"
+		if kind == NotifyBotApproval {
+			title = device + " · Bot 等待工具授权"
+		}
 		if len(items) > 0 {
 			detail = notifyApprovalDetail(items[0])
 		} else {
 			detail = "请求确认操作"
 		}
 		suffix = notifyCountSuffix(len(items), "项")
-	case NotifyQuestion:
+	case NotifyQuestion, NotifyBotAsk:
 		title = device + " · 等待你的回答"
+		if kind == NotifyBotAsk {
+			title = device + " · Bot 等待你的回答"
+		}
 		if len(items) > 0 {
 			detail = notifyQuestionDetail(items[0])
 		} else {
@@ -327,15 +367,31 @@ func notifyPendingContent(deviceName, conversationTitle string, kind NotifyKind,
 }
 
 // notifyEventContent is the title and body of a finished-run notification.
+// Bot events (bot_done / bot_failed) use the Bot wording and a
+// "botName · title" session label; an ordinary done / failed run of a Bot
+// conversation (manual turn) keeps its kind but also gets the Bot name.
+// bot_done appends the automation name when the bridge reports one.
 func notifyEventContent(deviceName string, ev bridgeclient.NotifyEvent, kind NotifyKind) (title, body string) {
 	device := notifyDeviceLabel(deviceName)
-	session := notifySessionLabel(ev.Title)
+	session := notifySessionLabel(notifySessionTitle(ev.BotName, ev.Title))
 	switch kind {
 	case NotifyDone:
 		title = device + " · 任务完成"
 		body = session + "已完成"
 	case NotifyFailed:
 		title = device + " · 任务失败"
+		body = session + "执行失败"
+		if failure := clipLine(ev.Failure, 80); failure != "" {
+			body += "：" + failure
+		}
+	case NotifyBotDone:
+		title = device + " · Bot 自动任务完成"
+		body = session + "已完成"
+		if auto := clipLine(ev.AutomationName, 60); auto != "" {
+			body += "（" + auto + "）"
+		}
+	case NotifyBotFailed:
+		title = device + " · Bot 自动任务失败"
 		body = session + "执行失败"
 		if failure := clipLine(ev.Failure, 80); failure != "" {
 			body += "：" + failure
@@ -356,6 +412,14 @@ func notifyKindLabel(kind NotifyKind) string {
 		return "工具授权"
 	case NotifyQuestion:
 		return "等待回答"
+	case NotifyBotDone:
+		return "Bot 自动任务完成"
+	case NotifyBotFailed:
+		return "Bot 自动任务失败"
+	case NotifyBotAsk:
+		return "Bot 等待你的回答"
+	case NotifyBotApproval:
+		return "Bot 等待工具授权"
 	case NotifyLive:
 		return "实况通知"
 	}
@@ -450,11 +514,18 @@ func reconcileMachineNotify(st *machineNotify, machineID, deviceName string, fee
 	order := make([]string, 0)
 	for _, p := range feed.Pending {
 		var kind NotifyKind
+		bot := p.BotID != ""
 		switch p.Kind {
 		case "exec_approval":
 			kind = NotifyApproval
+			if bot {
+				kind = NotifyBotApproval
+			}
 		case "ask_question":
 			kind = NotifyQuestion
+			if bot {
+				kind = NotifyBotAsk
+			}
 		default:
 			continue
 		}
@@ -523,6 +594,10 @@ func reconcileMachineNotify(st *machineNotify, machineID, deviceName string, fee
 			kind = NotifyDone
 		case "failed":
 			kind = NotifyFailed
+		case "bot_done":
+			kind = NotifyBotDone
+		case "bot_failed":
+			kind = NotifyBotFailed
 		default:
 			continue // cancelled / unknown stay silent
 		}
@@ -709,10 +784,10 @@ func (a *App) pollAllNotifications() {
 }
 
 // pollNotifyMachine fetches one machine's feed, reconciles it into
-// notifications (the four event kinds and the live activity notification)
-// and updates the device row's waiting count. Failures stay quiet: 404 (an
-// older bridge without the feed) marks the machine unsupported, 429 backs
-// off, everything else retries on the next tick.
+// notifications (the switchable event kinds and the live activity
+// notification) and updates the device row's waiting count. Failures stay
+// quiet: 404 (an older bridge without the feed) marks the machine
+// unsupported, 429 backs off, everything else retries on the next tick.
 func (a *App) pollNotifyMachine(m profiles.Machine, client *bridgeclient.Client) {
 	now := time.Now()
 	a.notifyMu.Lock()

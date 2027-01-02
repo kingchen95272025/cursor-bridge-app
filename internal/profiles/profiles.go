@@ -102,6 +102,15 @@ type DefaultStore interface {
 	SaveDefault(id string) error
 }
 
+// LastUsedStore is optionally implemented by a Store to persist the id of the
+// machine the app opened last (the one it returns to on the next launch). It
+// is separate from DefaultStore: the default machine is an explicit user
+// setting, while the last-used one follows the user's navigation.
+type LastUsedStore interface {
+	LoadLastUsedID() (string, error)
+	SaveLastUsedID(id string) error
+}
+
 // SecretStore persists small secrets (connection key, session cookie).
 // The app uses the system credential store (Android Keystore on Android);
 // tests use MemorySecrets.
@@ -116,11 +125,12 @@ var ErrSecretNotFound = errors.New("secret not found")
 
 // Repo is the machine repository: a persisted list plus per-machine secrets.
 type Repo struct {
-	mu        sync.Mutex
-	store     Store
-	secrets   SecretStore
-	machines  []Machine
-	defaultID string
+	mu         sync.Mutex
+	store      Store
+	secrets    SecretStore
+	machines   []Machine
+	defaultID  string
+	lastUsedID string
 }
 
 // NewRepo loads the machine list from store.
@@ -156,6 +166,16 @@ func NewRepo(store Store, secrets SecretStore) (*Repo, error) {
 			for _, m := range clean {
 				if m.ID == id {
 					repo.defaultID = id
+					break
+				}
+			}
+		}
+	}
+	if ls, ok := store.(LastUsedStore); ok {
+		if id, err := ls.LoadLastUsedID(); err == nil && id != "" {
+			for _, m := range clean {
+				if m.ID == id {
+					repo.lastUsedID = id
 					break
 				}
 			}
@@ -197,6 +217,64 @@ func (r *Repo) SetDefaultID(id string) error {
 	}
 	r.defaultID = id
 	return nil
+}
+
+// LastUsedID returns the id of the machine opened last ("" when none is
+// recorded or the stored machine no longer exists).
+func (r *Repo) LastUsedID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastUsedID
+}
+
+// SetLastUsedID records the machine the app opened last and persists it. An
+// empty id clears it; a non-empty id must name an existing machine. A failed
+// save leaves the previous value.
+func (r *Repo) SetLastUsedID(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id = strings.TrimSpace(id)
+	if id == r.lastUsedID {
+		return nil
+	}
+	if id != "" {
+		found := false
+		for _, m := range r.machines {
+			if m.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("machine not found: %s", id)
+		}
+	}
+	if ls, ok := r.store.(LastUsedStore); ok {
+		if err := ls.SaveLastUsedID(id); err != nil {
+			return err
+		}
+	}
+	r.lastUsedID = id
+	return nil
+}
+
+// StartupID returns the machine to open when the app starts: the last-used
+// machine when it still exists, else the default machine ("" when neither is
+// set or the stored ids no longer name an existing machine).
+func (r *Repo) StartupID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range []string{r.lastUsedID, r.defaultID} {
+		if id == "" {
+			continue
+		}
+		for _, m := range r.machines {
+			if m.ID == id {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 // List returns a copy of the machines in display order (newest first is kept
@@ -317,6 +395,12 @@ func (r *Repo) Remove(id string) error {
 			_ = ds.SaveDefault("")
 		}
 		r.defaultID = ""
+	}
+	if r.lastUsedID == id {
+		if ls, ok := r.store.(LastUsedStore); ok {
+			_ = ls.SaveLastUsedID("")
+		}
+		r.lastUsedID = ""
 	}
 	_ = r.secrets.Delete(secretKeyName(id))
 	_ = r.secrets.Delete(secretCookieName(id))

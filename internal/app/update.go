@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,11 +44,14 @@ func updateAPI() string {
 
 // updateRelease is the part of a GitHub release the app reads.
 type updateRelease struct {
+	ID          int64         `json:"id"`
 	TagName     string        `json:"tag_name"`
 	Name        string        `json:"name"`
 	Body        string        `json:"body"`
 	HTMLURL     string        `json:"html_url"`
 	PublishedAt string        `json:"published_at"`
+	Draft       bool          `json:"draft"`
+	Prerelease  bool          `json:"prerelease"`
 	Assets      []updateAsset `json:"assets"`
 }
 
@@ -110,42 +115,261 @@ func (a *App) setUpdate(fn func(u *updateState)) {
 	}
 }
 
-// fetchLatestRelease calls the GitHub Releases API for the newest published
-// release of updateRepo.
-func fetchLatestRelease(ctx context.Context, client *http.Client) (*updateRelease, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateAPI()+"/repos/"+updateRepo+"/releases/latest", nil)
+// releaseHistoryState is the paged release history list (guarded by App.mu;
+// the scroll position lives on App.releaseHistoryScroll on the main thread).
+type releaseHistoryState struct {
+	items    []updateRelease
+	nextPage int  // next GitHub page to request; 1 before the first load
+	loading  bool
+	loaded   bool // at least one page has been applied
+	hasMore  bool
+	err      string
+}
+
+// snapshotReleaseHistory copies the release history state for rendering.
+func (a *App) snapshotReleaseHistory() releaseHistoryState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.releaseHistory
+}
+
+// setReleaseHistory mutates the release history state under a.mu and
+// repaints the root window and the history page when it is open.
+func (a *App) setReleaseHistory(fn func(h *releaseHistoryState)) {
+	a.mu.Lock()
+	fn(&a.releaseHistory)
+	home := a.home
+	hist := a.releaseHistoryWin
+	a.mu.Unlock()
+	if home != nil {
+		home.Update(func() {})
+	}
+	if hist != nil {
+		hist.Update(func() {})
+	}
+}
+
+// loadReleaseHistoryPage fetches the next page of release history into the
+// in-memory cache (the first page when none was loaded yet, or the failed
+// page again after an error). It runs in the background; concurrent or
+// redundant calls are dropped.
+func (a *App) loadReleaseHistoryPage() {
+	a.mu.Lock()
+	h := &a.releaseHistory
+	if h.loading || (h.loaded && !h.hasMore && h.err == "") {
+		a.mu.Unlock()
+		return
+	}
+	page := h.nextPage
+	if page < 1 {
+		page = 1
+	}
+	h.loading = true
+	h.err = ""
+	home := a.home
+	hist := a.releaseHistoryWin
+	a.mu.Unlock()
+	if home != nil {
+		home.Update(func() {})
+	}
+	if hist != nil {
+		hist.Update(func() {})
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		items, hasMore, err := fetchReleasesPage(ctx, &http.Client{Timeout: 20 * time.Second}, page, releaseHistoryPerPage)
+		if err != nil {
+			a.setReleaseHistory(func(h *releaseHistoryState) {
+				h.loading = false
+				h.err = err.Error()
+			})
+			return
+		}
+		a.setReleaseHistory(func(h *releaseHistoryState) {
+			h.items = mergeReleases(h.items, items)
+			h.loading = false
+			h.loaded = true
+			h.hasMore = hasMore
+			h.err = ""
+			if page >= h.nextPage {
+				h.nextPage = page + 1
+			}
+		})
+	}()
+}
+
+// updateRequest builds a GitHub API GET for the app: JSON Accept header and
+// the app's User-Agent (GitHub requires one).
+func updateRequest(ctx context.Context, url string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "cursor-bridge-app")
+	return req, nil
+}
+
+// updateAPIError maps a non-200 GitHub API response to a user-facing error:
+// a missing repo, rate limiting and other statuses with the API's message.
+func updateAPIError(resp *http.Response) error {
+	var apiErr struct {
+		Message string `json:"message"`
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_ = json.Unmarshal(body, &apiErr)
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return errors.New("仓库还没有发布版本")
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return errors.New("GitHub API 访问受限（限流），请稍后再试")
+	}
+	if apiErr.Message != "" {
+		return fmt.Errorf("GitHub API %d：%s", resp.StatusCode, apiErr.Message)
+	}
+	return fmt.Errorf("GitHub API %d", resp.StatusCode)
+}
+
+// fetchLatestRelease calls the GitHub Releases API for the newest published
+// release of updateRepo.
+func fetchLatestRelease(ctx context.Context, client *http.Client) (*updateRelease, error) {
+	req, err := updateRequest(ctx, updateAPI()+"/repos/"+updateRepo+"/releases/latest")
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		var apiErr struct {
-			Message string `json:"message"`
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		_ = json.Unmarshal(body, &apiErr)
-		switch resp.StatusCode {
-		case http.StatusNotFound:
-			return nil, errors.New("仓库还没有发布版本")
-		case http.StatusForbidden, http.StatusTooManyRequests:
-			return nil, errors.New("GitHub API 访问受限（限流），请稍后再试")
-		}
-		if apiErr.Message != "" {
-			return nil, fmt.Errorf("GitHub API %d：%s", resp.StatusCode, apiErr.Message)
-		}
-		return nil, fmt.Errorf("GitHub API %d", resp.StatusCode)
+		return nil, updateAPIError(resp)
 	}
 	var rel updateRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
 		return nil, fmt.Errorf("解析发布信息失败：%w", err)
 	}
 	return &rel, nil
+}
+
+// releaseHistoryPerPage is how many releases one history page asks for.
+const releaseHistoryPerPage = 10
+
+// linkNextPattern matches the rel="next" entry of a GitHub Link header.
+var linkNextPattern = regexp.MustCompile(`<[^>]+>\s*;\s*rel="?next"?`)
+
+// linkHasNext reports whether a Link header points at a next page.
+func linkHasNext(link string) bool {
+	return linkNextPattern.MatchString(link)
+}
+
+// fetchReleasesPage reads one page of updateRepo's releases (newest first),
+// dropping drafts and pre-releases. hasMore comes from the Link header's
+// rel="next" when the header is present, otherwise from a full page of raw
+// items (a filtered page must not look short).
+func fetchReleasesPage(ctx context.Context, client *http.Client, page, perPage int) ([]updateRelease, bool, error) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage <= 0 {
+		perPage = releaseHistoryPerPage
+	}
+	u := updateAPI() + "/repos/" + updateRepo + "/releases?per_page=" + strconv.Itoa(perPage) + "&page=" + strconv.Itoa(page)
+	req, err := updateRequest(ctx, u)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, updateAPIError(resp)
+	}
+	var raw []updateRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
+		return nil, false, fmt.Errorf("解析发布信息失败：%w", err)
+	}
+	hasMore := len(raw) == perPage
+	if link := resp.Header.Get("Link"); link != "" {
+		hasMore = linkHasNext(link)
+	}
+	items := make([]updateRelease, 0, len(raw))
+	for _, rel := range raw {
+		if rel.Draft || rel.Prerelease {
+			continue
+		}
+		items = append(items, rel)
+	}
+	return items, hasMore, nil
+}
+
+// mergeReleases appends a fetched page to the list already shown, dropping
+// duplicates (by release id, else by tag name), and sorts newest version
+// first. Releases whose tag is not a version fall back to PublishedAt. The
+// inputs are not modified.
+func mergeReleases(old, batch []updateRelease) []updateRelease {
+	out := make([]updateRelease, 0, len(old)+len(batch))
+	seenID := map[int64]bool{}
+	seenTag := map[string]bool{}
+	add := func(rel updateRelease) {
+		if rel.ID != 0 && seenID[rel.ID] {
+			return
+		}
+		if rel.TagName != "" && seenTag[rel.TagName] {
+			return
+		}
+		if rel.ID != 0 {
+			seenID[rel.ID] = true
+		}
+		if rel.TagName != "" {
+			seenTag[rel.TagName] = true
+		}
+		out = append(out, rel)
+	}
+	for _, rel := range old {
+		add(rel)
+	}
+	for _, rel := range batch {
+		add(rel)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		av, aok := parseVersion(a.TagName)
+		bv, bok := parseVersion(b.TagName)
+		switch {
+		case aok && bok:
+			for k := 0; k < 3; k++ {
+				if av[k] != bv[k] {
+					return av[k] > bv[k]
+				}
+			}
+			return releaseDateAfter(a.PublishedAt, b.PublishedAt)
+		case aok != bok:
+			return aok
+		default:
+			return releaseDateAfter(a.PublishedAt, b.PublishedAt)
+		}
+	})
+	return out
+}
+
+// releaseDateAfter compares two PublishedAt timestamps newest first, with
+// unparseable values sorting after valid ones.
+func releaseDateAfter(a, b string) bool {
+	at, aerr := time.Parse(time.RFC3339, strings.TrimSpace(a))
+	bt, berr := time.Parse(time.RFC3339, strings.TrimSpace(b))
+	switch {
+	case aerr == nil && berr == nil:
+		return at.After(bt)
+	case aerr == nil:
+		return true
+	case berr == nil:
+		return false
+	}
+	return a > b
 }
 
 // normalizeVersion strips a leading v and any pre-release / build suffix:
@@ -386,28 +610,49 @@ func (a *App) installDownloaded() {
 	})
 }
 
-// releaseNotes shortens a release body for the settings card: the first
-// non-empty lines, at most 220 characters.
-func releaseNotes(body string) string {
+// releaseSummary shortens a release body to its first maxLines non-empty
+// lines, at most maxRunes characters (an ellipsis is appended when cut).
+func releaseSummary(body string, maxLines, maxRunes int) string {
 	body = strings.TrimSpace(body)
-	if body == "" {
+	if body == "" || maxLines <= 0 {
 		return ""
 	}
-	lines := make([]string, 0, 4)
+	lines := make([]string, 0, maxLines)
 	for _, l := range strings.Split(body, "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" {
 			continue
 		}
 		lines = append(lines, l)
-		if len(lines) == 4 {
+		if len(lines) == maxLines {
 			break
 		}
 	}
 	s := strings.Join(lines, "\n")
-	rs := []rune(s)
-	if len(rs) > 220 {
-		s = string(rs[:220]) + "…"
+	if maxRunes > 0 {
+		rs := []rune(s)
+		if len(rs) > maxRunes {
+			s = string(rs[:maxRunes]) + "…"
+		}
+	}
+	return s
+}
+
+// releaseNotes shortens a release body for a compact card: the first
+// non-empty lines, at most 220 characters.
+func releaseNotes(body string) string {
+	return releaseSummary(body, 4, 220)
+}
+
+// formatReleaseDate renders a release's RFC3339 published_at as YYYY-MM-DD,
+// passing through (trimmed) anything that does not parse.
+func formatReleaseDate(publishedAt string) string {
+	s := strings.TrimSpace(publishedAt)
+	if s == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.Format("2006-01-02")
 	}
 	return s
 }

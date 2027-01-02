@@ -14,7 +14,7 @@ import (
 // Live activity notification (实况通知): one ongoing, silently updating system
 // notification per device while at least one main conversation is running.
 //
-// It is separate from the four event kinds in notify.go: the live
+// It is separate from the switchable event kinds in notify.go: the live
 // notification is a status bar item (not an alert), driven by the feed's
 // active[] snapshot (running main conversations + what each is doing) and
 // the pending[] list (waiting-for-user count and kind). It shows while

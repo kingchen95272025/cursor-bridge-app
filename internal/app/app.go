@@ -34,6 +34,7 @@ type App struct {
 	// Root window and UI state (main thread; also written from Update).
 	home        *mygo.Window
 	machineView *machinePage // embedded machine WebView page, nil on the list
+	pageRefresh pageRefreshGate
 	tab         int
 	refreshing  bool
 	lastRefresh time.Time
@@ -50,6 +51,14 @@ type App struct {
 
 	// Settings page update check / download state (see update.go).
 	update updateState
+
+	// Release history page and release-notes reader (see release_view.go).
+	releaseHistory       releaseHistoryState
+	releaseHistoryScroll ui.ScrollState // history page scroll (main thread)
+	releaseHistoryWin    *mygo.Window   // pushed history window, nil when closed
+	releaseReader        *releaseReader // most recently opened notes reader
+	updateNotesScroll    ui.ScrollState // scroll of the update card's notes box
+	updateNotesTag       string         // release whose notes the scroll belongs to
 
 	bgColor string // last window background color set (status/navigation bars follow it)
 
@@ -156,15 +165,22 @@ func (a *App) Start() error {
 		a.startRefresh(true)
 		a.startNotifyPoll()
 		go a.resumeKeepAlive()
+		a.schedulePageRefresh(pageRefreshResumeGap)
 	})
+	// An Activity resumed without a background transition in between (for
+	// example a snapshot restore saved with the app on screen) still reports
+	// the app active: check the open device page there too; the gate drops
+	// the duplicate call after Power.OnResume.
+	mygo.App.OnDidBecomeActive(func() { a.schedulePageRefresh(pageRefreshResumeGap) })
 
 	a.started.Store(true)
 	a.openPendingNotification()
-	// The default device is opened only after a real-time online probe: an
-	// online device goes straight to its remote-control home page; an offline
-	// one leaves the app on the device list.
+	// The device chosen for launch (the last-used one, else the default) is
+	// opened only after a real-time online probe: an online device goes
+	// straight to its remote-control home page; an offline one leaves the app
+	// on the device list.
 	if a.currentMachineID() == "" {
-		go a.autoOpenDefault()
+		go a.autoOpenStartup()
 	}
 
 	go a.loop()
@@ -175,7 +191,7 @@ func (a *App) Start() error {
 	return nil
 }
 
-// defaultProbeTimeout bounds the real-time online check of the default device
+// defaultProbeTimeout bounds the real-time online check of the launch device
 // done at launch: a device that does not answer in time stays on the list.
 const defaultProbeTimeout = 6 * time.Second
 
@@ -190,10 +206,12 @@ func (a *App) currentMachineID() string {
 	return a.machineView.id
 }
 
-// autoOpenDefault opens the default device's remote-control home page when a
-// real-time Overview probe reports it online. A default device that is not
-// online (or does not answer) leaves the app on the device list.
-func (a *App) autoOpenDefault() {
+// autoOpenStartup opens the launch device's remote-control home page when a
+// real-time Overview probe reports it online. The launch device is the one
+// opened last (repo.StartupID), falling back to the default device when no
+// usable last-used record exists. A device that is not online (or does not
+// answer) leaves the app on the device list.
+func (a *App) autoOpenStartup() {
 	a.mu.Lock()
 	repo := a.repo
 	home := a.home
@@ -201,7 +219,7 @@ func (a *App) autoOpenDefault() {
 	if repo == nil || home == nil {
 		return
 	}
-	id := repo.DefaultID()
+	id := repo.StartupID()
 	if id == "" {
 		return
 	}
