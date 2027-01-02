@@ -183,6 +183,30 @@ func TestPageFreshnessStale(t *testing.T) {
 	}
 }
 
+func TestSafeAreaOverrideScript(t *testing.T) {
+	script := safeAreaOverrideScript()
+	for _, want := range []string{
+		`id="mygo-safe-override"`,
+		`link[href*="execution.css"]`,
+		`/[?&]v=([^&#]*)/`,
+		`fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"})`,
+		`env\(\s*safe-area-inset-`,
+		`.cx-composer{background:var(--bg)!important`,
+		`window.addEventListener("load",apply,{once:true})`,
+		`.catch(function(){})`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("override script missing %q", want)
+		}
+	}
+	if strings.Contains(script, "force-cache") {
+		t.Error("override script must not force-cache execution.css")
+	}
+	if strings.Contains(script, "`") {
+		t.Error("override script must not contain backticks")
+	}
+}
+
 func TestPageFreshnessProbeScript(t *testing.T) {
 	script := pageFreshnessProbeScript()
 	for _, want := range []string{

@@ -280,8 +280,15 @@ func validCookieToken(v string) bool {
 // background, keep the dock's bottom inset equal to its top inset, and give
 // the input card large bottom corners so they nest inside the phone's
 // rounded display corners.
+//
+// The stylesheet is fetched from the same versioned URL the page itself links
+// (the bridge's index HTML stamps its /execution.css link with ?v=<stamp>) and
+// with cache:"no-store": a bare /execution.css fetch with force-cache could be
+// answered from an older cached copy, letting stale rules override the newly
+// deployed stylesheet. Without a stamped link it falls back to a timestamp
+// query so the request still bypasses caches.
 func safeAreaOverrideScript() string {
-	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px")+extra;var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}fetch("/execution.css",{cache:"force-cache"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
+	return `(function(){function apply(){function inject(css){if(!css||document.getElementById("mygo-safe-override"))return;var st=document.createElement("style");st.id="mygo-safe-override";var extra=".cx-composer{background:var(--bg)!important;border-top-color:transparent!important;border-radius:0!important;padding-left:14px!important;padding-right:14px!important;padding-bottom:8px!important}.cx-composer-box{border-bottom-left-radius:36px!important;border-bottom-right-radius:36px!important}";st.textContent=css.replace(/env\(\s*safe-area-inset-(?:top|right|bottom|left)[^)]*\)/g,"0px")+extra;var host=document.head||document.documentElement;if(host)host.appendChild(st);}function go(){if(document.getElementById("mygo-safe-override"))return;if(!document.documentElement){document.addEventListener("DOMContentLoaded",go,{once:true});return;}var q="";try{var link=document.querySelector('link[href*="execution.css"]');var m=link?/[?&]v=([^&#]*)/.exec(link.getAttribute("href")||""):null;if(m&&m[1])q="v="+m[1]+"&";}catch(e){}fetch("/execution.css?"+q+"ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(inject).catch(function(){});}go();}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",apply,{once:true});else apply();window.addEventListener("load",apply,{once:true});})();`
 }
 
 // shellDeviceListScript returns the document-start script that exposes
