@@ -1256,6 +1256,25 @@ cursor-bridge-app/
 - 设置页操作反馈：`a.flash` 文案只在设备列表视图渲染（`machinesView`），设置页内的即时反馈目前靠行内状态（更新卡片）；「已清除全部保存的凭据」等 flash 需切回设备页可见。可后续统一在根视图显示。
 - 观察：mygo-automation 的无障碍 press 对「检查更新」行未生效（同结构的其他行正常）；真实触摸（坐标 tap）正常，不影响用户。
 
+### 19.4 历史更新记录与更新说明阅读（2027-01-02）
+
+- **数据层（`internal/app/update.go`）**：
+  - `updateRelease` 增加 `id` / `draft` / `prerelease`；抽出 `updateRequest`（Accept `application/vnd.github+json` + UA `cursor-bridge-app`）与 `updateAPIError`（404「仓库还没有发布版本」/ 403、429 限流 / 其他状态带 API message），`fetchLatestRelease` 复用。
+  - `fetchReleasesPage(ctx, client, page, perPage)`：`GET {API}/repos/kingchen95272025/cursor-bridge-app/releases?per_page=<perPage>&page=<page>`；`hasMore` 优先取响应头 `Link` 的 `rel="next"`（`linkHasNext` 正则；头存在但无 next 即 false），无 `Link` 时按**过滤前**原始条数 `== perPage` 回退；过滤 `draft` 与 `prerelease`；错误映射与 latest 一致；`releaseHistoryPerPage = 10`。
+  - 纯函数：`mergeReleases(old, batch)` 按 id（无 id 按 tag_name）去重后按 `parseVersion` 降序（无法解析排后并按 `PublishedAt` 降序兜底），不修改入参切片；`releaseSummary(body, maxLines, maxRunes)` 参数化（`releaseNotes` 保留为 `releaseSummary(body, 4, 220)`）；`formatReleaseDate` 把 RFC3339 转 `YYYY-MM-DD`，解析失败原样返回。
+- **状态与逻辑**：`releaseHistoryState{items, nextPage, loading, loaded, hasMore, err}`（`App.releaseHistory`，`a.mu` 保护；滚动状态 `App.releaseHistoryScroll` 主线程持有）内存缓存；`loadReleaseHistoryPage` 后台拉取并在发起前同步置 `loading` 防并发重复，失败保留页码、重试同页，成功后合并、`nextPage` 递增、按响应更新 `hasMore`；`setReleaseHistory` 同时重绘根窗口与已打开的 `releaseHistoryWin`（关闭时由 `OnClose/OnClosed` 清空引用）。
+- **UI（`internal/app/release_view.go`、`list.go`、`icons.go`）**：
+  - 设置页「更新」组新增行「查看历史更新记录」（`iconHistory` 时钟回退图标，副标题「按版本查看历次发布说明，支持全屏阅读」），点击 `openReleaseHistory` 推原生窗口（标题「历史更新记录」）。
+  - 历史页：`ui.Scroll().Fill().TrackScroll` + 卡片列表（每项：`tag_name` + `formatReleaseDate` + `name` + `releaseSummary(body, 2, 80)` 两行摘要 + chevron，`mobile.Ink`）；页脚状态：加载中「正在加载…」、失败「加载失败：…（点击重试）」（重试同页）、「加载更多」按钮、到底「已显示全部 N 个版本」；空态「暂无更新记录」；滚动到 `MaxY-120` 内且 `hasMore && !loading && err==""` 时自动加载下一页（离屏回调）；首次打开无缓存才拉 page=1，重开用缓存并回到顶部；点条目 `openReleaseReader(rel, p.win)` 压入历史页窗口。
+  - 阅读页 `releaseReader`：推原生窗口（标题 = tag_name），顶部固定版本号 + 日期 + 名称 + 「全屏 / 退出全屏」文本按钮（`mygo.SystemBars.SetHidden(true/false)`；`OnClose` / `OnClosed` 一律恢复 `SetHidden(false)` 并清全屏状态），`ui.Scroll().Fill()` 内 `markdown.View(c, body, nil)` 完整正文（无正文显示「该版本没有更新说明」），正文末尾「在 GitHub 查看」（`html_url` 为空不显示，`openExternal`）。
+  - 检查更新新版本卡片：去掉 `releaseNotes` 截断，改为「更新说明」标题行 + 右侧「全屏」按钮（打开 `openReleaseReader(*st.latest, nil)`），正文用 `ui.Scroll().FillWidth().MaxHeight(200).TrackScroll(&a.updateNotesScroll)` 内 `markdown.View` 完整渲染（长说明可上下滑动，换新版本时滚动归零）；下载 / 安装按钮与「已是最新」分支不变。
+- **测试**：`update_test.go` 新增 `fetchReleasesPage`（路径/查询/头、过滤、Link next 与回退、403/429/500/坏 JSON/404）、`linkHasNext`、`mergeReleases`、`releaseSummary`/`formatReleaseDate`、`checkUpdate` 端到端（`CURSOR_BRIDGE_UPDATE_API` + `SetVersion`）、分页加载与失败重试（httptest）；`ui_test.go` 新增设置页入口、历史页加载/空态/列表/加载更多/失败重试/到底、更新说明完整性与可滚动、「全屏」进入读者、读者全屏切换与关闭恢复系统栏、无正文/无链接状态。全量 `go test -count=1 ./...` **115 PASS**（基线 101，新增 14 项），`go vet ./...` 通过，`go test -race` 并发加载用例通过。
+- **模拟器真机验收（2027-01-02，`cursor-bridge-api36`，debug 构建，方法见 `docs/testing.md` §7）**：
+  - 本地 mock `http://10.0.2.2:18080`（`CURSOR_BRIDGE_UPDATE_API`）：设置页「更新」组出现「查看历史更新记录」（截图 `/tmp/app-update-05-settings-bottom.png`）；历史页 page=1 10 条（版本/日期/标题/两行摘要，`/tmp/app-update-17-history-list.png`）→ 触底自动加载 page 2（含重复 v1.2.0 去重后共 19 条，`/tmp/app-update-18-history-page1-bottom.png`）→ page 3 首次 500 显示「加载失败：GitHub API 500… / 点击重试」（`/tmp/app-update-19-history-error-retry.png`）→ 点击重试成功追加 v1.1.0、v1.0.0 → 「已显示全部 21 个版本」（`/tmp/app-update-20-history-end.png`）；返回重开命中内存缓存不再请求（`/tmp/app-update-24-history-reopen-cached.png`）；点条目进入完整阅读页（`/tmp/app-update-21-history-reader.png`）→ 全屏隐藏系统栏 / 退出全屏恢复（`/tmp/app-update-22-history-reader-fullscreen.png`、`/tmp/app-update-14-reader-exit-fullscreen.png`）→ 返回历史页（滚动与列表保留，`/tmp/app-update-23-back-to-history.png`）→ 返回设置页。
+  - 检查更新 mock latest v9.9.9 长 Markdown：发现新版本卡片内更新说明完整渲染、限高 200dp 内层滚动可取到尾部 `END-OF-NOTES-999`（`/tmp/app-update-07-history-list.png`、`/tmp/app-update-08-notes-scroll-1.png`、`/tmp/app-update-09-notes-scroll-2.png`），「全屏」进阅读页完整正文 + 「在 GitHub 查看」（`/tmp/app-update-10b-reader-v9999.png`、`/tmp/app-update-13-reader-bottom.png`），全屏切换与返回均正常（`/tmp/app-update-11-reader-fullscreen.png`、`/tmp/app-update-12-reader-fullscreen-clean.png`、`/tmp/app-update-14-reader-exit-fullscreen.png`、`/tmp/app-update-15-back-settings.png`）。
+  - 真实 API（不带 `mygo.env` 重启）：模拟器本次可直连 `api.github.com`，检查更新显示「已是最新」（v0.2.7，`/tmp/app-update-30-real-api-result.png`）；真实历史记录列出 8 个版本并显示「已显示全部 8 个版本」（`/tmp/app-update-31-real-history.png`），点 v0.2.7 进入真实完整说明阅读页（`/tmp/app-update-32-real-reader.png`）。
+  - 稳定性：logcat 无 FATAL / ANR；App 保留原 2 台设备数据；真实桥接 pid 94364 未重启，`bots.json` 6 个 Bot、`automations.json` 5 条自动化未变。
+
 ---
 
 ## 20. 消息提醒（系统通知）与设备拖动排序（0.2.2，2026-12-31）

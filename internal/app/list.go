@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/bridgeclient"
 	"github.com/kingchen95272025/cursor-bridge-app/internal/profiles"
@@ -924,7 +925,8 @@ func (a *App) settingsToggleRow(c *ui.Context, o settingsToggleOptions) {
 }
 
 // settingsUpdateCard is the update section: check GitHub Releases for a newer
-// version, download its APK and open the system installer.
+// version, download its APK and open the system installer, plus the entry to
+// the paged release history.
 func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 	t := c.Theme()
 	subtitle := fmt.Sprintf("当前版本 v%s · 数据源 GitHub Releases", mygo.App.Version())
@@ -962,8 +964,34 @@ func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 		settingsDivider(c)
 		ui.Column(c).Padding(12, 14).Gap(8).Children(func() {
 			ui.Textf(c, "发现新版本 %s", st.latest.TagName).FontSize(15).FontWeight(600)
-			if notes := releaseNotes(st.latest.Body); notes != "" {
-				ui.Text(c, notes).FontSize(12.5).TextColor(t.TextMuted)
+			body := strings.TrimSpace(st.latest.Body)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "更新说明").FontSize(13).FontWeight(600).Grow(1).Basis(0)
+				full := ui.Row(c.Key("updateNotesFullscreen")).Padding(4, 10).Radius(10).
+					Role(ui.RoleButton).Label("全屏")
+				full.Children(func() {
+					ui.Text(c, "全屏").FontSize(13).FontWeight(600).TextColor(t.Accent)
+				})
+				if full.Clicked() {
+					a.openReleaseReader(*st.latest, nil)
+				}
+			})
+			if body == "" {
+				ui.Text(c, "该版本没有更新说明").FontSize(12.5).TextColor(t.TextMuted)
+			} else {
+				// The complete notes in a height-limited scroll box: long
+				// bodies scroll instead of being cut to a summary. A new
+				// release starts at the top again.
+				if a.updateNotesTag != st.latest.TagName {
+					a.updateNotesTag = st.latest.TagName
+					a.updateNotesScroll.X, a.updateNotesScroll.Y = 0, 0
+				}
+				notes := ui.Scroll(c).FillWidth().MaxHeight(200).TrackScroll(&a.updateNotesScroll)
+				notes.Children(func() {
+					ui.Column(c).FillWidth().Children(func() {
+						markdown.View(c, body, nil)
+					})
+				})
 			}
 			label := "下载并安装 " + st.latest.TagName
 			disabled := false
@@ -992,6 +1020,15 @@ func (a *App) settingsUpdateCard(c *ui.Context, st updateState) {
 			}
 		})
 	}
+	settingsDivider(c)
+	a.settingsRow(c, settingsRowOptions{
+		key:      "releaseHistory",
+		icon:     iconHistory,
+		tint:     t.Accent,
+		title:    "查看历史更新记录",
+		subtitle: "按版本查看历次发布说明，支持全屏阅读",
+		onClick:  func() { a.openReleaseHistory() },
+	})
 }
 
 // settingsAboutCard holds the project links (GitHub repository and releases)

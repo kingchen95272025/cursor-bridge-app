@@ -155,3 +155,15 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -R 80:127.0.0.1:
 
 - 设备页 `?shell=1` 页面内：导出会话长图 → 保存弹层「下载到手机」、导出会话 Markdown → 「下载到手机」、文件查看器下载按钮 → 文件写入公共 Downloads（`/sdcard/Download/<页面建议文件名>`，MediaStore `is_pending=0`）；页面 toast「已开始下载」+ 原生 Toast「已保存到下载：<文件名>」；同名文件自动编号（`name (1).ext`）。
 - 依赖桥接 0.3.92+ 页面（CSP `connect-src 'self' blob:` 与 `window.__bridgeDownloadName`）；旧桥接页面文件名会回落为 `download`，CSP 未放开 blob: 时读取失败并提示「保存失败」。
+
+## 7. 历史更新记录与长更新说明验收（2027-01-02）
+
+- 模拟器直连 `api.github.com` 会被 RST；验收用宿主机本地 mock 服务（监听 `0.0.0.0:18080`），`CURSOR_BRIDGE_UPDATE_API` 经 debug 版 `mygo.env` 指向 `http://10.0.2.2:18080`（模拟器访问宿主机用 `10.0.2.2`）：
+  - 启动：`adb shell am start -W -n com.cursorbridge.app/dev.mygo.MyGoActivity --es mygo.env 'CURSOR_BRIDGE_UPDATE_API=http://10.0.2.2:18080'`；
+  - mock 路由：`GET /repos/kingchen95272025/cursor-bridge-app/releases/latest` 返回 `tag_name: v9.9.9` 与很长的 Markdown 正文（多段、列表、代码块、尾部标记）；`GET /repos/kingchen95272025/cursor-bridge-app/releases?per_page=10&page=<n>` 提供 ≥2 页（每页 10 条 + `Link: <...page=2>; rel="next"`），并可让某页首次返回 500 再成功以验证重试；
+  - mock 脚本与运行日志放 `/tmp` 独立目录，验收结束关闭服务。
+- 验收项：
+  1. 设置页「更新」组出现「查看历史更新记录」；打开历史页：加载中 → 版本号 / 日期 / 标题 / 两行摘要列表 → 「加载更多」按钮与触底自动翻页 → 第 2 页追加去重 → 页脚「已显示全部 N 个版本」；失败页显示「加载失败：… 点击重试」并可重试成功；空结果时显示「暂无更新记录」。
+  2. 点历史条目 → 完整说明阅读页（Markdown 标题/列表/代码块渲染，尾部文本可见）→ 「全屏」隐藏系统栏（截图对比）→「退出全屏」恢复 → 「在 GitHub 查看」→ 返回历史页 → 返回设置页。
+  3. 设置页「检查更新」（mock latest v9.9.9 长正文）→「发现新版本 v9.9.9」→ 更新说明区可上下滚动且完整不截断 → 点「全屏」进完整阅读页可滚 → 退出/返回；也可用真实 API 观察「已是最新」（当前 0.2.7 为最新）。
+  4. 稳定性：logcat 无 FATAL / ANR；App 数据与桥接真实数据不变；结束后 `adb emu kill` 关闭模拟器（数据保留）。

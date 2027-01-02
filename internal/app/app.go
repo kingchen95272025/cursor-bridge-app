@@ -52,6 +52,14 @@ type App struct {
 	// Settings page update check / download state (see update.go).
 	update updateState
 
+	// Release history page and release-notes reader (see release_view.go).
+	releaseHistory       releaseHistoryState
+	releaseHistoryScroll ui.ScrollState // history page scroll (main thread)
+	releaseHistoryWin    *mygo.Window   // pushed history window, nil when closed
+	releaseReader        *releaseReader // most recently opened notes reader
+	updateNotesScroll    ui.ScrollState // scroll of the update card's notes box
+	updateNotesTag       string         // release whose notes the scroll belongs to
+
 	bgColor string // last window background color set (status/navigation bars follow it)
 
 	suspended atomic.Bool
